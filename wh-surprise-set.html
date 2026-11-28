@@ -81,7 +81,7 @@ th.srt{cursor:pointer;user-select:none} th.srt:hover{color:var(--ink)} th.srt .a
   <div class="spacer"></div>
   <span class="badge" id="srcPill">loading…</span>
   <button class="btn sm" id="reloadSrc" title="Re-read the inventory sheet and the warehouse count">⟳ Inventory</button>
-  <span class="mini">v2026-11-27a</span>
+  <span class="mini">v2026-11-28a</span>
   <div id="hdrUser"></div>
 </header>
 <main id="app" class="hide">
@@ -431,7 +431,7 @@ function renderRules(){
   h+='<div class="card"><div class="row"><h2>Products with confirmed variations</h2><div class="spacer"></div><button class="btn primary" id="rvAdd">＋ Add a product</button></div>'+
     '<p class="mini" style="margin:8px 0 0">For these products the file check offers a <b>Variations</b> button: part of the quantity (or all of it) can be set as a specific confirmed variation instead of the regular blind one. The variations come from the inventory sheet.</p>'+
     (vl.length?'<table style="margin-top:10px"><tbody>'+vl.map((n,i)=>{ const cv=confirmedVars(n); return '<tr><td style="width:44px">'+imgOf(n)+'</td><td>'+esc(n)+(invOf(n)?'':' <span class="badge warn">not in inventory</span>')+'<div class="mini">'+(cv.length?cv.length+' confirmed variation(s): '+esc(cv.slice(0,8).join(' · '))+(cv.length>8?' …':''):'no confirmed variations in the inventory sheet yet')+'</div></td><td class="num"><button class="btn sm danger" data-vrm="'+i+'">Remove</button></td></tr>'; }).join('')+'</tbody></table>':'<div class="mini" style="margin-top:10px">Empty — no product offers variations.</div>')+
-    '</div><p class="mini">A change applies to the streams created after it. A stream that is already prepared keeps the rules it was created with.</p>';
+    '</div><p class="mini"><b>Bring the full quantity</b> applies at once to every prepared stream whose round is not finished — its picker checklist and live round follow the list above; a finished round keeps the rules it was run with. <b>Variations</b> are chosen while a file is checked, so that list applies to the streams created after a change.</p>';
   $('#body').innerHTML=h;
   $('#rvAdd').onclick=()=>pickProduct('Offer the confirmed variations of…',n=>{ const l=varList().slice(); if(!l.some(x=>norm(x)===norm(n))){ l.push(n); l.sort(); } saveVarList(l); render(); });
   $$('[data-vrm]').forEach(b=>b.onclick=()=>{ const l=varList().slice(); l.splice(+b.dataset.vrm,1); saveVarList(l); render(); });
@@ -538,7 +538,11 @@ async function confirmDraft(){
 
 /* ---------------- stream helpers ---------------- */
 const roundKeys=s=>Object.keys((s&&s.rounds)||{}).sort();
-const linesOf=(s,rk)=>arr(s&&s.rounds&&s.rounds[rk]&&s.rounds[rk].lines);
+/* "one sample" or "full quantity" follows the CURRENT picker rules for every round that is not finished,
+   so a rule added or removed after the stream was prepared shows up in its checklist and in the live round at once.
+   A finished round keeps what it was run with (the value is written into its lines when the round is finished). */
+function rulePick(l){ if(arr(l.tags).indexOf('Random')>=0) return 'all'; return isPickAll(l.name)?'all':'sample'; }
+const linesOf=(s,rk)=>{ const r=s&&s.rounds&&s.rounds[rk]; const ls=arr(r&&r.lines); return (r&&r.status!=='done')?ls.map(l=>Object.assign({},l,{pick:rulePick(l)})):ls; };
 function salesOf(s,rk){ const o=(s&&s.sales&&s.sales[rk])||{}; return Object.keys(o).map(k=>Object.assign({key:k},o[k])).sort((a,b)=>a.at-b.at); }
 function soldMap(s,rk){ const m={}; salesOf(s,rk).forEach(x=>{ if(!x.u) m[x.l]=(m[x.l]||0)+1; }); return m; }
 function roundStats(s,rk){ const sold=soldMap(s,rk); let total=0, done=0; linesOf(s,rk).forEach(l=>{ total+=l.qty; done+=Math.min(l.qty,sold[l.id]||0); }); return {total, sold:done, left:total-done}; }
@@ -779,7 +783,8 @@ function updateLive(){
 async function finishRound(){
   const c=liveCtx(); if(!c) return; const t=roundStats(c.s,VIEW.rk);
   if(!confirm('Finish '+c.r.label+'?\n'+t.sold+' of '+t.total+' sold, '+t.left+' left.')){ focusScan(); return; }
-  await R.child('streams/'+VIEW.sid+'/rounds/'+VIEW.rk).update({status:'done',endedAt:Date.now(),endedBy:ME});
+  { const up={status:'done',endedAt:Date.now(),endedBy:ME}; c.lines.forEach((l,i)=>{ up['lines/'+i+'/pick']=l.pick; });      // the rules the round was run with stay with it
+    await R.child('streams/'+VIEW.sid+'/rounds/'+VIEW.rk).update(up); }
   try{ CPAuth.log('whss_round_end',{text:'Finished '+c.s.name+' · '+c.r.label+' — '+t.sold+'/'+t.total+' sold',ref:VIEW.sid}); }catch(e){}
   VIEW={name:'report',sid:VIEW.sid,rk:VIEW.rk}; render();
 }
@@ -892,7 +897,7 @@ function start(u){
   ME=u.name||u.email||''; IS_ADMIN=u.role==='admin'; DB=CPAuth.db; R=DB.ref(CPAuth.ROOT+'/whSurprise');
   R.child('sets').on('value',s=>{ SETS=s.val()||{}; ensureSetCodes(); render(); });
   R.child('aliases').on('value',s=>{ ALIASES=s.val()||{}; if(VIEW.name==='review') render(); });
-  R.child('settings').on('value',s=>{ SETTINGS=s.val()||{}; if(VIEW.name==='rules'||VIEW.name==='review') render(); });
+  R.child('settings').on('value',s=>{ SETTINGS=s.val()||{}; if(/^(rules|review|check|live|watch|home)$/.test(VIEW.name)) render(); });   // a rule change reaches the open checklist and the live round
   R.child('streams').limitToLast(80).on('value',s=>{ STREAMS=s.val()||{}; if(VIEW.name==='review'||VIEW.name==='sets'||VIEW.name==='rules') return; render(); });
   $$('#tabs [data-t]').forEach(b=>b.onclick=()=>{ if(DRAFT && VIEW.name==='review' && b.dataset.t!=='home' && b.dataset.t!=='sets'){ if(!confirm('Leave the file check? The loaded file is kept until you close the page.')) return; }
     VIEW={name:(b.dataset.t==='home'&&DRAFT)?'review':b.dataset.t}; render(); });
