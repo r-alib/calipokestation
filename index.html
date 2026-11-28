@@ -310,6 +310,16 @@ body.lsmode header, body.lsmode .topbar{box-shadow:inset 0 -3px 0 #B66DFF}
 .dsgrid .platform{cursor:default} .dsgrid .platform .pname{font-size:clamp(18px,1.7vw,26px)} .dsgrid .platform .meta{font-size:clamp(12.5px,1.05vw,16px)}
 .dsgrid .platform .left{font-family:var(--mono); font-weight:700; font-size:clamp(26px,2.6vw,42px); color:var(--warn); line-height:1.1}
 .dsgrid .platform .left small{font-family:var(--body,inherit); font-weight:500; font-size:13px; color:var(--muted)}
+.dsnav{display:flex; align-items:center; gap:8px}
+.dsarrow{width:38px; height:38px; border-radius:99px; border:1px solid var(--border); background:var(--panel); color:var(--muted); font-size:22px; line-height:1; cursor:pointer; padding:0 0 3px}
+.dsarrow:hover{color:var(--ink); border-color:var(--accent)}
+.dsdots{display:flex; gap:7px; margin-left:6px} .dsdots i{width:10px; height:10px; border-radius:99px; background:var(--raised); border:1px solid var(--border); cursor:pointer} .dsdots i.on{background:var(--accent); border-color:var(--accent)}
+#screen-dash{touch-action:pan-y}
+#dsBody.in-l{animation:dsinl .26s ease-out} #dsBody.in-r{animation:dsinr .26s ease-out}
+@keyframes dsinl{from{opacity:0; transform:translateX(60px)} to{opacity:1; transform:none}}
+@keyframes dsinr{from{opacity:0; transform:translateX(-60px)} to{opacity:1; transform:none}}
+#screen-dash.ls .dspct, #screen-dash.ls .dsbig .n{color:#C9A0FF} #screen-dash.ls .dsbig{background:linear-gradient(135deg,#2a1d45,#161A21 70%); border-color:#4a3378}
+#screen-dash.ls .dsfill{background:linear-gradient(90deg,#5b3aa6,#A98BF5)} #screen-dash.ls .dsdots i.on{background:#A98BF5; border-color:#A98BF5}
 .dsalldone{grid-column:1/-1; text-align:center; padding:34px; font-size:clamp(20px,2.4vw,34px); border:1px dashed var(--accent-d); border-radius:var(--r); color:var(--accent)}
 @media (prefers-reduced-motion:reduce){ .dstruck i,.dsfill::after,.dspuff{animation:none} }
 .stat .n{font-family:var(--mono); font-weight:700; font-size:30px; letter-spacing:-.02em}
@@ -718,6 +728,7 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
 <header class="hide" id="appHeader">
   <div class="brand"><img class="brandlogo hide" id="logoHeader" alt="logo"><span class="dot" id="dotHeader"></span><div>CALIPOKE STATION<small id="meName">—</small></div></div>
   <div class="spacer"></div>
+  <button class="pill click hide" id="hdrDash" title="Live dashboards — Packing and Live Stream packing. Swipe left / right to switch">📺 <b>Dashboard</b></button>
   <button class="pill online" id="onlinePill" title="Who's online">🟢 <b id="onlineCount">0</b> online</button>
   <button class="pill click" id="shiftPill" title="Switch shift">🗓 <b id="shiftDate">—</b><span class="caret">▾</span></button>
   <div class="pill">✅ <b id="totalDone">0</b>/<b id="totalAll">0</b></div>
@@ -934,19 +945,24 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
   <!-- ============ REPORT ============ -->
   <section id="screen-dash" class="hide">
     <div class="dshead">
-      <button class="btn ghost" id="dsBack">← Pick &amp; pack</button>
-      <div class="dstitle">Packing — live</div>
+      <button class="btn ghost" id="dsBack">← Back</button>
+      <div class="dsnav"><button class="dsarrow" id="dsPrev" title="Previous dashboard (←)">‹</button>
+        <div class="dstitle" id="dsTitle">Packing — live</div>
+        <button class="dsarrow" id="dsNext" title="Next dashboard (→)">›</button>
+        <div class="dsdots" id="dsDots"></div></div>
       <div class="dsshifts" id="dsShifts"></div>
       <div style="flex:1"></div>
       <div class="dsclock" id="dsClock"></div>
       <button class="btn" id="dsFull" title="Show on the whole screen">⛶ Full screen</button>
     </div>
+    <div id="dsBody">
     <div class="dsprog" id="dsProg"></div>
     <div class="dstoday" id="dsToday"></div>
     <div class="dsgroup"><div class="dslabel">Orders</div><div class="dsstats" id="dsOrders"></div></div>
     <div class="dsgroup"><div class="dslabel">Units</div><div class="dsstats" id="dsUnits"></div></div>
     <div class="dslabel" id="dsPlatLabel" style="margin-top:22px">Still to pack</div>
     <div class="pgrid dsgrid" id="dsGrid"></div>
+    </div>
   </section>
 
   <section id="screen-report" class="hide">
@@ -1108,7 +1124,7 @@ const EXTERNAL_MODES = {
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-11-27e · Live Stream: one file = one platform, one shift per date';   // bump when you change this file; visible in the header
+const BUILD = '2026-11-28a · Dashboard button in the header · swipe between Packing and Live Stream dashboards · online names fixed';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -1716,10 +1732,15 @@ function connect(){
   root = db.ref(STATION_PATH);
   pk = LS_MODE ? root.child('livestream') : root;
 
+  /* who is online. The whole record (name included) is written on every heartbeat and again after each reconnect:
+     when a device loses the connection the server removes its record, and a heartbeat that wrote only the time
+     used to bring it back WITHOUT the name — the device was counted as online but shown as an empty name. */
   const pRef = root.child('presence/'+SID);
-  pRef.set({name:MY_NAME, at:Date.now()});
-  pRef.onDisconnect().remove();
-  setInterval(()=>pRef.child('at').set(Date.now()), HEARTBEAT_MS);
+  const pRec = ()=>({name:MY_NAME||(window.CPAuth&&CPAuth.user&&(CPAuth.user.name||CPAuth.user.email))||'', at:Date.now(), mode:LS_MODE?'Live Stream':'Station'});
+  const pBeat = ()=>{ try{ pRef.onDisconnect().remove(); pRef.set(pRec()); }catch(e){} };
+  pBeat();
+  setInterval(pBeat, HEARTBEAT_MS);
+  try{ db.ref('.info/connected').on('value', s=>{ if(s.val()) pBeat(); }); }catch(e){}
   root.child('presence').on('value', snap=>{ let n=0; const now=Date.now(); snap.forEach(c=>{const v=c.val(); if(v&&now-(v.at||0)<60000)n++;}); $('#onlineCount').textContent=n; });
 
   root.child('inventory').on('value', snap=>{
@@ -4453,6 +4474,7 @@ function applyRole(){
   const aa=$('#adminActions'); if(aa) aa.classList.toggle('hide', !a);
   $('#meName').textContent = MY_NAME + (window.CPAuth&&CPAuth.user?' · '+CPAuth.user.roleLabel:(a?' · admin':''));
   applyScanOnly();
+  { const hb=$('#hdrDash'); if(hb){ let ok=a; try{ ok=ok||!window.CPAuth||!CPAuth.user||CPAuth.isAdmin||CPAuth.can('pickpack','station'); }catch(e){} hb.classList.toggle('hide',!ok); } }
   if(curScreen==='menu') renderMenu();
 }
 function alog(action,d){ try{ if(window.CPAuth) CPAuth.log(action,d); }catch(e){} }
@@ -4586,27 +4608,65 @@ if(LS_MODE){ (function(){
    when the screen is left.
    "Today" = orders confirmed (packed or partial) since midnight on this device.
    ============================================================ */
-const DASH={on:false, refs:{}, raw:{}, tick:null, wake:null, t:null, lastToday:null};
-function openDash(){ show('dash'); DASH.on=true; dashSync(); clearInterval(DASH.tick); DASH.tick=setInterval(()=>{ dashClock(); dashRender(); }, 20000); dashClock(); dashRender(); dashWake(); }
+const DASH={on:false, refs:{}, raw:{}, idx:{}, idxRefs:{}, err:{}, view:null, from:'platforms', tick:null, wake:null, t:null, lastToday:{}};
+/* two dashboards, one screen: swipe left / right (or ‹ ›, the dots, the arrow keys) to switch.
+   'wh' = Pick & Pack (packstation/shifts) · 'ls' = Live Stream Pick & Pack (packstation/livestream/shifts) */
+const DASH_VIEWS=[['wh','Packing — live'],['ls','Live Stream packing — live']];
+const dashOwn=()=>LS_MODE?'ls':'wh';
+const dashBase=v=>v==='ls'?root.child('livestream'):root;
+const dashIndex=v=>v===dashOwn()?SHIFTS:(DASH.idx[v]||{});
+function dashIds(v){ const I=dashIndex(v); return Object.keys(I).sort((a,b)=>((I[b]&&I[b].createdAt)||0)-((I[a]&&I[a].createdAt)||0)); }
+function dashName(v,id){ const x=dashIndex(v)[id]; return (x&&x.name)||id||'—'; }
+function openDash(view){
+  if(curScreen==='pack' && activeOrder){ toast('Finish or close the open order first — then open the dashboard','warn',3500); return; }
+  if(!root){ toast('Still connecting…','warn'); return; }
+  if(curScreen!=='dash') DASH.from=curScreen;
+  let saved=''; try{ saved=localStorage.getItem('ps_dash_view')||''; }catch(e){}
+  DASH.view=(view==='wh'||view==='ls')?view:(DASH.view||(saved==='wh'||saved==='ls'?saved:dashOwn()));
+  show('dash'); DASH.on=true;
+  /* the other mode's list of shifts (this mode's own list is already live in SHIFTS) */
+  DASH_VIEWS.forEach(([v])=>{ if(v===dashOwn() || DASH.idxRefs[v]) return; const r=dashBase(v).child('shiftIndex'); DASH.idxRefs[v]=r;
+    r.on('value', sn=>{ DASH.idx[v]=sn.val()||{}; delete DASH.err[v]; dashSync(); }, e=>{ DASH.err[v]=(e&&e.message)||'no access'; dashRender(); }); });
+  dashSync(); clearInterval(DASH.tick); DASH.tick=setInterval(()=>{ dashClock(); dashRender(); }, 20000); dashClock(); dashRender(); dashWake(); }
 async function dashWake(){ try{ if(navigator.wakeLock && !DASH.wake){ DASH.wake=await navigator.wakeLock.request('screen'); DASH.wake.addEventListener('release',()=>{ DASH.wake=null; }); } }catch(e){} }
 document.addEventListener('visibilitychange',()=>{ if(DASH.on && document.visibilityState==='visible') dashWake(); });
 function dashStop(){ if(!DASH.on) return; DASH.on=false; clearInterval(DASH.tick); for(const id in DASH.refs){ try{ DASH.refs[id].off(); }catch(e){} } DASH.refs={}; DASH.raw={};
+  for(const v in DASH.idxRefs){ try{ DASH.idxRefs[v].off(); }catch(e){} } DASH.idxRefs={}; DASH.idx={};
   try{ if(DASH.wake) DASH.wake.release(); }catch(e){} DASH.wake=null; try{ if(document.fullscreenElement) document.exitFullscreen(); }catch(e){} }
-/* one live listener per loaded shift; shifts that were cleared are dropped */
-function dashSync(){ if(!DASH.on || !root) return; const ids=shiftIds();
-  for(const id in DASH.refs){ if(!ids.includes(id)){ try{ DASH.refs[id].off(); }catch(e){} delete DASH.refs[id]; delete DASH.raw[id]; } }
-  ids.forEach(id=>{ if(DASH.refs[id]) return; const r=pk.child('shifts/'+id+'/orders'); DASH.refs[id]=r;
-    r.on('value', snap=>{ if(!DASH.on) return; DASH.raw[id]=snap.val()||{}; clearTimeout(DASH.t); DASH.t=setTimeout(dashRender,120); }); });
+/* one live listener per loaded shift of BOTH dashboards (so a swipe shows numbers at once); cleared shifts are dropped */
+function dashSync(){ if(!DASH.on || !root) return; const want=new Set();
+  DASH_VIEWS.forEach(([v])=>dashIds(v).forEach(id=>want.add(v+'|'+id)));
+  for(const key in DASH.refs){ if(!want.has(key)){ try{ DASH.refs[key].off(); }catch(e){} delete DASH.refs[key]; delete DASH.raw[key]; } }
+  want.forEach(key=>{ if(DASH.refs[key]) return; const i=key.indexOf('|'), v=key.slice(0,i), id=key.slice(i+1); const r=dashBase(v).child('shifts/'+id+'/orders'); DASH.refs[key]=r;
+    r.on('value', snap=>{ if(!DASH.on) return; DASH.raw[key]=snap.val()||{}; clearTimeout(DASH.t); DASH.t=setTimeout(dashRender,120); }, ()=>{ DASH.raw[key]={}; }); });
   dashRender(); }
+function dashGo(dir, to){
+  const order=DASH_VIEWS.map(x=>x[0]); let i=order.indexOf(DASH.view); if(i<0) i=0;
+  const n=to!=null?order.indexOf(to):(i+dir+order.length)%order.length; if(n<0||n===i) return;
+  DASH.view=order[n]; try{ localStorage.setItem('ps_dash_view',DASH.view); }catch(e){}
+  const b=$('#dsBody'); if(b){ b.classList.remove('in-l','in-r'); void b.offsetWidth; b.classList.add((to!=null?n>i:dir>0)?'in-l':'in-r'); }
+  dashRender(); }
+/* swipe: a mostly horizontal drag of a finger across the dashboard */
+(function(){ const el=document.getElementById('screen-dash'); if(!el) return; let x0=null, y0=0, t0=0;
+  el.addEventListener('touchstart',e=>{ if(e.touches.length!==1){ x0=null; return; } x0=e.touches[0].clientX; y0=e.touches[0].clientY; t0=Date.now(); },{passive:true});
+  el.addEventListener('touchend',e=>{ if(x0==null||!DASH.on) return; const t=e.changedTouches[0]; const dx=t.clientX-x0, dy=t.clientY-y0; x0=null;
+    if(Math.abs(dx)>=60 && Math.abs(dx)>Math.abs(dy)*1.6 && Date.now()-t0<900) dashGo(dx<0?1:-1); },{passive:true});
+  document.addEventListener('keydown',e=>{ if(!DASH.on||curScreen!=='dash') return; const tg=(e.target.tagName||'').toLowerCase(); if(tg==='input'||tg==='textarea'||tg==='select') return;
+    if(e.key==='ArrowRight') dashGo(1); else if(e.key==='ArrowLeft') dashGo(-1); });
+})();
 function dashClock(){ const el=$('#dsClock'); if(!el) return; const d=new Date(); el.textContent=d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})+' · '+d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}); }
 function dashRender(){
   if(!DASH.on || curScreen!=='dash') return;
-  const ids=shiftIds(); let orders=[]; const claims={}; let loading=0; const now=Date.now();
-  ids.forEach(id=>{ const raw=DASH.raw[id]; if(!raw){ loading++; return; }
-    orders=orders.concat(ordersFromRaw(raw, shiftName(id)));
+  const V=DASH.view||dashOwn();
+  { const sc=$('#screen-dash'); sc.classList.toggle('ls',V==='ls'); $('#dsTitle').textContent=(DASH_VIEWS.find(x=>x[0]===V)||DASH_VIEWS[0])[1];
+    $('#dsDots').innerHTML=DASH_VIEWS.map(x=>'<i data-v="'+x[0]+'" class="'+(x[0]===V?'on':'')+'" title="'+esc(x[1])+'"></i>').join('');
+    $('#dsDots').querySelectorAll('i').forEach(d=>d.onclick=()=>dashGo(0,d.dataset.v)); }
+  const ids=dashIds(V); let orders=[]; const claims={}; let loading=0; const now=Date.now();
+  ids.forEach(id=>{ const raw=DASH.raw[V+'|'+id]; if(!raw){ loading++; return; }
+    orders=orders.concat(ordersFromRaw(raw, dashName(V,id)));
     for(const k in raw){ const o=raw[k]; if(o && o.claim && now-(o.claim.at||0)<STALE_MS && !['packed','partial','unpacked'].includes(o.status)){ const p=o.platform||'—'; claims[p]=(claims[p]||0)+1; } } });
   const r=buildReportFromOrders(orders);
-  $('#dsShifts').innerHTML=ids.map(id=>'<span>'+esc(shiftName(id))+'</span>').join('')+(loading?'<span>loading…</span>':'');
+  $('#dsShifts').innerHTML=ids.map(id=>'<span>'+esc(dashName(V,id))+'</span>').join('')+(loading?'<span>loading…</span>':'')+(DASH.err[V]?'<span style="color:var(--err)">cannot read: '+esc(DASH.err[V])+'</span>':'');
   /* ---- overall progress: orders that are no longer waiting / all orders ---- */
   const total=orders.length, handled=total-r.ordersPending, pct=total?Math.floor(handled/total*100):0; const done=total>0&&r.ordersPending===0;
   const pos=Math.max(4, Math.min(100, total?handled/total*100:0));
@@ -4624,7 +4684,7 @@ function dashRender(){
   const first=today.length?Math.min.apply(null,today.map(o=>o.packedAt)):0, last=today.length?Math.max.apply(null,today.map(o=>o.packedAt)):0;
   const hm=ts=>new Date(ts).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
   const packers=new Set(today.map(o=>o.packedBy).filter(Boolean)).size;
-  const pop=DASH.lastToday!==null && today.length>DASH.lastToday; DASH.lastToday=today.length;
+  const pop=DASH.lastToday[V]!=null && today.length>DASH.lastToday[V]; DASH.lastToday[V]=today.length;
   $('#dsToday').innerHTML='<div class="dsbig'+(pop?' pop':'')+'"><div class="n">'+fmtN(today.length)+'</div><div class="l">orders packed today</div><div class="s">'+(today.length?'first at '+hm(first)+' · last at '+hm(last):'nothing confirmed yet today')+'</div></div>'+
     '<div class="dsbig'+(pop?' pop':'')+'"><div class="n">'+fmtN(tUnits)+'</div><div class="l">units packed today</div><div class="s">'+(packers?packers+' packer'+(packers===1?'':'s')+' today':'&nbsp;')+'</div></div>';
   /* ---- totals over all loaded shifts, same numbers as the shift report ---- */
@@ -4641,8 +4701,10 @@ function dashRender(){
         '<div class="bar"><i style="width:'+pc+'%"></i></div><div class="meta"><span>Packed <b>'+p.done+'</b> of <b>'+p.all+'</b></span><span>'+pc+'%</span></div></div>'; }).join('')
     :'<div class="dsalldone">'+(loading?'Loading the shifts…':(total?'🎉 Nothing is waiting — every platform is packed':'No orders are loaded'))+'</div>';
 }
-$('#dashBtn').onclick=openDash;
-$('#dsBack').onclick=()=>goPlatforms();
+$('#dashBtn').onclick=()=>openDash(dashOwn());
+$('#hdrDash').onclick=()=>{ if(curScreen==='dash'){ dashGo(1); return; } openDash(); };
+$('#dsPrev').onclick=()=>dashGo(-1); $('#dsNext').onclick=()=>dashGo(1);
+$('#dsBack').onclick=()=>{ (DASH.from==='menu' && !LS_MODE) ? goMenu() : goPlatforms(); };
 $('#dsFull').onclick=()=>{ const el=$('#screen-dash'); try{ if(document.fullscreenElement) document.exitFullscreen(); else (el.requestFullscreen||el.webkitRequestFullscreen).call(el); }catch(e){ toast('Full screen is not available in this browser','warn'); } };
 document.addEventListener('fullscreenchange',()=>{ const b=$('#dsFull'); if(b) b.textContent=document.fullscreenElement?'✕ Exit full screen':'⛶ Full screen'; const k=$('#dsBack'); if(k) k.classList.toggle('hide', !!document.fullscreenElement); });
 $('#loadDataBtn').onclick=()=>show('seed');
@@ -4671,7 +4733,11 @@ $('#shiftNewBtn').onclick=()=>{ closeShiftModal(); show('seed'); };
 $('#shiftModal').addEventListener('click',e=>{ if(e.target.id==='shiftModal') closeShiftModal(); });
 $('#seedShiftsBtn').onclick=openShiftModal;
 $('#soundBtn').onclick=()=>{ soundOn=!soundOn; $('#soundBtn').textContent=soundOn?'🔊':'🔇'; $('#soundBtn').classList.toggle('on',soundOn); };
-$('#onlinePill').onclick=()=>{ root.child('presence').once('value').then(s=>{ const names=[]; const now=Date.now(); s.forEach(c=>{const v=c.val(); if(v&&now-(v.at||0)<60000)names.push(v.name);}); toast('Online: '+(names.join(', ')||'—'),'info',4000); }); };
+$('#onlinePill').onclick=()=>{ root.child('presence').once('value').then(s=>{ const cnt=new Map(); let unnamed=0, total=0; const now=Date.now();
+    s.forEach(c=>{ const v=c.val(); if(!v||now-(v.at||0)>=60000) return; total++; const n=String(v.name||'').trim(); if(!n){ unnamed++; return; } cnt.set(n,(cnt.get(n)||0)+1); });
+    const names=[...cnt.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([n,c])=>n+(c>1?' ×'+c:''));
+    if(unnamed) names.push(unnamed+' device'+(unnamed===1?'':'s')+' on an older version (no name yet — it appears after a page refresh)');
+    toast('Online ('+total+'): '+(names.join(', ')||'—'),'info',6000); }); };
 
 $('#pullOrdersBtn').onclick=async()=>{ $('#pullOrdersBtn').disabled=true; await doPullOrders(); $('#pullOrdersBtn').disabled=false; };
 $('#syncFile').addEventListener('change',e=>{ const f=e.target.files[0]; e.target.value='';
