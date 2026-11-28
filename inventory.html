@@ -529,7 +529,7 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
 const COUNT_SHEET_ID = '1DvKRxE1TwQ4TdOUPy7Va5dTOfpJ48fCDkKLqq9yKTAU';     // counting workbook — always this one
 const INVENTORY_SHEET_ID = '13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw'; // company inventory (images, barcodes)
 const DB_PATH = 'packstation/stockCount';
-const BUILD = '2026-11-23a · Compare: damaged units are taken off before comparing';
+const BUILD = '2026-11-28a · moves no longer refused on lines with a broken variation split · Confirmed edits keep the split in step';
 const LS = { mirror:'cpsInv3.mirror', cat:'cpsInv3.cat', view:'cpsInv3.view', shelf:'cpsInv3.shelf' };
 const STATION_LOGO = 'https://i.postimg.cc/VkfXDqWf/images.jpg';
 const STATION_FILE = 'index.html';
@@ -868,13 +868,27 @@ async function logCountEdit(L,k,f,old,v){
   cntLog[key]=rec;
   try{ rec.id=await OPS.log({type:'count', k, n:nameOf(k), loc:L, f, old, val:v}); }catch(e){}
 }
+/* Confirmed was changed as a plain number while the line has a split by variation: the split may not say more
+   than Confirmed (such a line used to refuse every move with “Not that much of it”). It is cut down to fit —
+   largest variations first — and flagged “recheck”. Returns the extra fields to write, or null. */
+function cvKeepInStep(cell){
+  if(!cell || !cell.cv) return null;
+  const cv={}; for(const x in cell.cv){ if(+cell.cv[x]>0) cv[x]=+cell.cv[x]; }
+  let over=Object.values(cv).reduce((a,b)=>a+b,0)-Math.max(0,cell.c||0);
+  if(over<=0 && Object.keys(cv).length===Object.keys(cell.cv).length) return null;
+  const cut=over>0;
+  Object.keys(cv).sort((a,b)=>cv[b]-cv[a]).forEach(x=>{ if(over<=0) return; const t=Math.min(cv[x],over); cv[x]-=t; over-=t; if(!cv[x]) delete cv[x]; });
+  if(Object.keys(cv).length) cell.cv=cv; else delete cell.cv;
+  if(cut) cell.cvx=true;
+  return cut ? {cv:cell.cv||null, cvx:true} : {cv:cell.cv||null};
+}
 function writeField(L,k,f,val){
   const v=Math.max(0,int(val));
   const cell=COUNTS[L] && COUNTS[L][k]; if(!cell) return;
   if((cell[f]||0)===v) return;
   const old=cell[f]||0;
   cell[f]=v; cell.by=WHO; cell.at=Date.now();
-  dbUpdate('counts/'+L+'/'+k, {[f]:v, by:WHO, at:cell.at, n:cell.n||nameOf(k)});
+  dbUpdate('counts/'+L+'/'+k, Object.assign({[f]:v, by:WHO, at:cell.at, n:cell.n||nameOf(k)}, (f==='c' && cvKeepInStep(cell)) || {}));
   touchStatusOnEdit(L);
   logCountEdit(L,k,f,old,v);
   patchRow(L,k);
@@ -968,7 +982,16 @@ function makeStockOps(env){
     /* a line may already be below zero (packed orders took more than the shelf had):
        adding to it is always fine, taking from it is not */
     if (F.some(f => v[f] < 0 && !((base[f] || 0) < 0 && ((delta && delta[f]) || 0) >= 0))) return undefined;
-    if (v.cv && (Object.values(v.cv).some(x => x < 0) || cvSum(v.cv) > Math.max(0, v.c || 0))) return undefined;
+    if (v.cv){
+      /* the change itself may not take more of a variation than the line has… */
+      if (delta && delta.cv && Object.keys(delta.cv).some(x => delta.cv[x] < 0 && (v.cv[x] || 0) < 0)) return undefined;
+      /* …but a split that was ALREADY out of step with Confirmed (more in the split than in Confirmed, or a zero /
+         negative entry — left by an edit of the Confirmed number) must not block the move: boxes and cases of
+         that line are really there. The split is repaired instead — bad entries dropped here, the rest cut down
+         to Confirmed by fitCv() and flagged “recheck”. */
+      for (const x in v.cv) if (!(v.cv[x] > 0)) delete v.cv[x];
+      if (!Object.keys(v.cv).length) delete v.cv;
+    }
     if (v.b < 0 && v.s > 0){ const q = env.q(k); while (v.b < 0 && v.s > 0){ v.s--; v.b += q; } }   // cases put on a negative line fill the hole
     if (isZero(v)) return null;
     const o = Object.assign({}, base, v, {n:base.n || env.name(k), by:env.who(), at:now()});
@@ -1163,17 +1186,21 @@ function openActions(k, L0, tab, toPre){
     '<input id="acN" class="tinput" style="margin-top:6px" placeholder="Details — required for “Other”" autocomplete="off"></div>';
   /* the exact lines to add / take: Case · Boxes · Damaged · Confirmed by variation */
   function editor(take){
-    const v=cellAt()||{}; const vars=varsOf(k).slice();
+    const v=cellAt()||{}; let vars=varsOf(k).slice();
     Object.keys(v.cv||{}).forEach(x=>{ if(!vars.some(y=>y.key===x)) vars.push({key:x,label:x}); });
+    /* taking from a line whose variation split says more than its Confirmed number: the split cannot be trusted,
+       so Confirmed is offered as one number (what is really counted) and the split is fixed by the move */
+    const badSplit = take && v.cv && (OPS.cvSum(v.cv) > Math.max(0, v.c||0) || Object.values(v.cv).some(x=>!(+x>0)));
+    if(badSplit) vars=[];
     const un=Math.max(0,(v.c||0)-OPS.cvSum(v.cv));
     const rows=[['s','Case',v.s||0],['b','Boxes',v.b||0],['d','Damaged',v.d||0]];
     const cvRows = vars.length ? vars.map(x=>['v_'+x.key, x.label, (v.cv&&v.cv[x.key])||0, x.key]).concat([['u','Confirmed — no variation', un]]) : [['c','Confirmed',v.c||0]];
-    const line=([id,label,max])=> (take && !max) ? '' :
+    const line=([id,label,max])=> (take && !(max>0)) ? '' :
       '<label class="cvrow"><span>'+esc(label)+(take?'<small>here: '+max+'</small>':'')+'</span><span class="rcq"><button class="step" data-m="'+id+'" tabindex="-1">−</button>'+
       '<input class="qi" id="ce_'+id+'" data-max="'+(take?max:'')+'" inputmode="numeric" value="0" autocomplete="off"><button class="step" data-p="'+id+'" tabindex="-1">+</button></span></label>';
     const a=rows.map(line).join(''), b=cvRows.map(line).join('');
     if(take && !a && !b) return '<div class="empty" style="margin-top:12px">Nothing here to take.</div>';
-    return '<div class="cvgrid">'+a+(vars.length&&b?'<div class="mini" style="margin:6px 2px 0">Confirmed by variation</div>':'')+b+'</div>'+
+    return (badSplit?'<div class="mini" style="margin:0 2px 8px;color:var(--warn)">The variation split of this line does not match its Confirmed number, so Confirmed is moved as one number here. Recheck the variations on the shelf afterwards.</div>':'')+'<div class="cvgrid">'+a+(vars.length&&b?'<div class="mini" style="margin:6px 2px 0">Confirmed by variation</div>':'')+b+'</div>'+
       (take?'<div class="rcrow" style="margin-top:6px"><button class="btn sm ghost" id="ceAll" type="button">Everything here</button></div>':'')+
       '<div class="sumline"><span class="mini">'+(take?'Units':'Adds')+'</span><b id="ceSum">0</b></div>';
   }
@@ -2196,6 +2223,7 @@ function setCellFields(L,k,f){
   if(f.cv!==undefined){ const ncv=Object.keys(f.cv).length?f.cv:null; if(JSON.stringify(ncv)!==JSON.stringify(cell.cv||null)){ const oldTxt=cvText(k,cell); if(ncv) cell.cv=ncv; else delete cell.cv; delete cell.cvx; up.cv=ncv; up.cvx=null; any=true;
       OPS.log({type:'count', k, n:nameOf(k), loc:L, f:'c', old:f.c, val:f.c, note:cvText(k,cell)?('variations: '+cvText(k,cell)):'variations cleared'}); } }
   if(!any) return;
+  if(up.c!==undefined && f.cv===undefined) Object.assign(up, cvKeepInStep(cell) || {});     // Confirmed edited as one number
   cell.by=WHO; cell.at=Date.now(); up.by=WHO; up.at=cell.at; up.n=cell.n||nameOf(k);
   dbUpdate('counts/'+L+'/'+k, up); touchStatusOnEdit(L); beep('ok');
 }

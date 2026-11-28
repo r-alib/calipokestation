@@ -1791,7 +1791,16 @@ function makeStockOps(env){
     /* a line may already be below zero (packed orders took more than the shelf had):
        adding to it is always fine, taking from it is not */
     if (F.some(f => v[f] < 0 && !((base[f] || 0) < 0 && ((delta && delta[f]) || 0) >= 0))) return undefined;
-    if (v.cv && (Object.values(v.cv).some(x => x < 0) || cvSum(v.cv) > Math.max(0, v.c || 0))) return undefined;
+    if (v.cv){
+      /* the change itself may not take more of a variation than the line has… */
+      if (delta && delta.cv && Object.keys(delta.cv).some(x => delta.cv[x] < 0 && (v.cv[x] || 0) < 0)) return undefined;
+      /* …but a split that was ALREADY out of step with Confirmed (more in the split than in Confirmed, or a zero /
+         negative entry — left by an edit of the Confirmed number) must not block the move: boxes and cases of
+         that line are really there. The split is repaired instead — bad entries dropped here, the rest cut down
+         to Confirmed by fitCv() and flagged “recheck”. */
+      for (const x in v.cv) if (!(v.cv[x] > 0)) delete v.cv[x];
+      if (!Object.keys(v.cv).length) delete v.cv;
+    }
     if (v.b < 0 && v.s > 0){ const q = env.q(k); while (v.b < 0 && v.s > 0){ v.s--; v.b += q; } }   // cases put on a negative line fill the hole
     if (isZero(v)) return null;
     const o = Object.assign({}, base, v, {n:base.n || env.name(k), by:env.who(), at:now()});
@@ -1959,17 +1968,21 @@ function openActions(k, L, tab, toPre){
       <input type="text" id="acN" style="margin-top:6px" placeholder="Details — required for “Other”"></div>`;
   /* exact lines: Case · Boxes · Damaged · Confirmed by variation */
   function editor(take){
-    const v = cell() || {}; const vars = wVars(k);
+    const v = cell() || {}; let vars = wVars(k);
     Object.keys(v.cv || {}).forEach(x => { if (!vars.some(y => y.key === x)) vars.push({key:x, label:x}); });
+    /* taking from a line whose variation split says more than its Confirmed number: the split cannot be trusted,
+       so Confirmed is offered as one number (what is really counted) and the split is fixed by the move */
+    const badSplit = take && v.cv && (OPS.cvSum(v.cv) > Math.max(0, v.c || 0) || Object.values(v.cv).some(x => !(+x > 0)));
+    if (badSplit) vars = [];
     const un = Math.max(0, (v.c || 0) - OPS.cvSum(v.cv));
     const rows = [["s","Case",v.s || 0],["b","Boxes",v.b || 0],["d","Damaged",v.d || 0]];
     const cvRows = vars.length ? vars.map(x => ["v_" + x.key, x.label, (v.cv && v.cv[x.key]) || 0]).concat([["u","Confirmed — no variation",un]]) : [["c","Confirmed",v.c || 0]];
-    const line = ([id, label, max]) => (take && !max) ? "" :
+    const line = ([id, label, max]) => (take && !(max > 0)) ? "" :
       `<div class="ce-row"><span>${esc(label)}${take ? `<small>here: ${max}</small>` : ""}</span>
         <span class="ce-q"><button type="button" class="btn icon" data-m="${id}">−</button><input type="number" min="0" id="ce_${id}" data-max="${take ? max : ""}" value="0"><button type="button" class="btn icon" data-p="${id}">+</button></span></div>`;
     const a = rows.map(line).join(""), b = cvRows.map(line).join("");
     if (take && !a && !b) return `<div class="empty">Nothing here to take.</div>`;
-    return `<div class="ce-grid">${a}${vars.length && b ? `<div class="hint" style="margin:6px 2px 0">Confirmed by variation</div>` : ""}${b}</div>
+    return `${badSplit ? `<p class="hint" style="margin:0 0 8px;color:var(--warn)">The variation split of this line does not match its Confirmed number, so Confirmed is moved as one number here. Recheck the variations on the shelf afterwards.</p>` : ""}<div class="ce-grid">${a}${vars.length && b ? `<div class="hint" style="margin:6px 2px 0">Confirmed by variation</div>` : ""}${b}</div>
       <div style="display:flex;align-items:center;gap:10px;margin-top:8px">${take ? `<button type="button" class="btn" id="ceAll">Everything here</button>` : ""}
       <span class="spacer" style="flex:1"></span><span class="hint" style="margin:0">${take ? "Units" : "Adds"} <b id="ceSum" style="font-family:var(--mono);color:var(--accent);font-size:16px">0</b></span></div>`;
   }
@@ -2633,7 +2646,7 @@ const planPayload = it => ({label:String(it.label || ""), cx:+it.cx, cy:+it.cy, 
   hue:(it.hue === undefined || it.hue === null) ? 210 : +it.hue, locked:!!it.locked});
 const planJ = it => JSON.stringify(planPayload(it));
 function planSig(list){ return list.map(planJ).sort().join("|"); }
-const PLAN_BUILD = "2026-10-29a · Store = Daily SOH · Damaged & Confirmed · restock hints";
+const PLAN_BUILD = "2026-11-28a · moves no longer refused on lines with a broken variation split";
 let planErr = "";
 function setSyncState(t){
   flagSaved(t);
