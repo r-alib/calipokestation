@@ -1124,7 +1124,7 @@ const EXTERNAL_MODES = {
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-11-28a · Dashboard button in the header · swipe between Packing and Live Stream dashboards · online names fixed';   // bump when you change this file; visible in the header
+const BUILD = '2026-11-30a · Live Stream: Sold of a game comes from the loaded report, packing fills Scanned · export names from CPH INVENTORY are recognised';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -1970,7 +1970,8 @@ function shiftNameFrom(fileName){
    • A name that is not in the inventory is matched by hand once — the rule is kept in
      packstation/livestream/nameRules and used from then on (🔗 Name rules).
    • The shift is linked to the games of CPH INVENTORY of the same date (… Batch 1, Batch 2):
-     packed units are written to the Sales report of those games, not taken off the Stockroom.
+     the report fills Sold in the Sales report of those games, packed units fill Scanned there.
+   • Names changed in CPH INVENTORY → Prepare for export are recognised by themselves.
    ===================================================================================== */
 let LS_BDEFS={}, LS_RULES={}, LSR=null, LSP=null;
 const LS_LOCN={stockroom:'Stockroom', gamearea:'Streaming Game Area', tiktok1:'TikTok 1', ebay:'eBay', whatnot:'WhatNot', singleslab:'Slab & Single', cardshow:'Card Show'};
@@ -2069,11 +2070,23 @@ function lsResolve(name, variation){
     if(r.t==='bundle'){ if(LS_BDEFS[r.b]) return {t:'bundle', b:r.b, src:'rule'}; return {t:null, src:'rule', broken:'the bundle of the saved rule no longer exists'}; }
     if(r.t==='item'){ if(S.inventory[r.k]) return {t:'item', k:r.k, m:Math.max(1,+r.m||1), src:'rule'}; return {t:null, src:'rule', broken:'the product of the saved rule is no longer in the inventory'}; }
   }
+  { const x=lsExportName(name,variation); if(x) return x; }
   for(const va of [variation,'Default','']){ const k=keyOf(name,va); if(S.inventory[k]) return {t:'item', k, m:1, src:'exact'}; }
   const same=Object.keys(S.inventory).filter(k=>norm(S.inventory[k].name)===norm(name)); if(same.length===1) return {t:'item', k:same[0], m:1, src:'exact'};
   const bd=Object.keys(LS_BDEFS).filter(id=>norm(LS_BDEFS[id].name)===norm(name)); if(bd.length===1) return {t:'bundle', b:bd[0], src:'exact'};
   return {t:null};
 }
+/* names changed in CPH INVENTORY → 📤 Prepare for export (kept inside each game: subs/<game>/export/lines).
+   The games linked to the report win; otherwise the newest saved name. */
+function lsExportMap(){ if(lsExportMap._src===ROOM_SUBS&&lsExportMap._m) return lsExportMap._m; const m={};
+  for(const id in (ROOM_SUBS||{})){ const ex=ROOM_SUBS[id]&&ROOM_SUBS[id].export; if(!ex||!ex.lines) continue;
+    for(const lk in ex.lines){ const l=ex.lines[lk]; if(!l||!l.n) continue; const key=lsRuleKey(l.n, l.va||''); (m[key]||(m[key]=[])).push({g:id, at:+l.at||+ex.at||0, fk:l.fk||'', b:l.b||''}); } }
+  lsExportMap._src=ROOM_SUBS; lsExportMap._m=m; return m; }
+function lsExportName(name, variation){ const m=lsExportMap(); const list=m[lsRuleKey(name,variation)]||m[lsRuleKey(name,'')]; if(!list||!list.length) return null;
+  const mine=(typeof LSR!=='undefined'&&LSR&&LSR.games)?list.filter(x=>LSR.games.has(x.g)):[]; const pool=(mine.length?mine:list).slice().sort((a,b)=>b.at-a.at);
+  for(const x of pool){ if(x.b){ if(LS_BDEFS[x.b]) return {t:'bundle', b:x.b, src:'export'}; continue; }
+    if(x.fk){ const ik=lsInvKey(x.fk); if(S.inventory[ik]) return {t:'item', k:ik, m:1, src:'export'}; } }
+  return null; }
 const LS_SYN={cn:'chinese', jp:'japanese', jpn:'japanese', eng:'english', en:'english', coll:'collection', bb:'booster box', '3pack':'3 pack'};
 function lsTokens(s){ return norm(s).replace(/[^a-z0-9]+/g,' ').split(' ').filter(Boolean).map(t=>LS_SYN[t]||t).join(' ').split(' ').filter(Boolean); }
 function lsScore(q, cand){ const a=lsTokens(q), b=lsTokens(cand); if(!a.length||!b.length) return 0; const sb=new Set(b); let hit=0; for(const t of a) if(sb.has(t)) hit++; else if(b.some(x=>x.length>3&&(x.startsWith(t)||t.startsWith(x)))) hit+=.6;
@@ -2109,12 +2122,15 @@ function lsStart(buf, fileName, mode){
   lsRenderReview(); $('#lsReview').classList.remove('hide');
 }
 function lsNeeds(){ const need={}; for(const p of LSR.prods){ const c=lsComp(lsResolve(p.name,p.variation)); for(const k in c){ const ck=lsCanon(k); need[ck]=(need[ck]||0)+c[k]*p.units; } } return need; }
+/* what a game holds for THIS report: its stock plus what the same shift + platform already wrote to Sold (a report loaded again is compared with the game as it was before it) */
+function lsGameHold(g){ const m=lsCanonMap(g.items); const rk=(LSR&&LSR.target&&LSR.rep&&LSR.rep.platform)?lsRepKey(LSR.target,LSR.rep.platform):''; const r=rk&&g.rep&&g.rep[rk];
+  if(r){ for(const k in (r.s||{})){ const c=lsCanon(k); m[c]=(m[c]||0)+(+r.s[k]||0); } for(const bid in (r.b||{})){ const b=(g.bundles||{})[bid]; if(b) for(const k in (b.items||{})){ const c=lsCanon(k); m[c]=(m[c]||0)+(+r.b[bid]||0)*(+b.items[k]||1); } } } return m; }
 function lsCandidates(){
   const need=lsNeeds(), keys=Object.keys(need), d=LSR.rep.date; const all=lsOpenGames();
   const dated=all.filter(g=>{ const gd=lsGameDate(g.name); return d&&gd&&gd.m===d.m&&gd.d===d.d&&(!gd.y||gd.y===d.y); });
-  const cover=g=>{ const m=lsCanonMap(g.items); return keys.filter(k=>m[k]>0).length; };
+  const cover=g=>{ const m=lsGameHold(g); return keys.filter(k=>m[k]>0).length; };
   const groups=new Map(); for(const g of dated){ const b=lsGameBase(g.name); if(!groups.has(b)) groups.set(b,[]); groups.get(b).push(g); }
-  const gl=[...groups.entries()].map(([base,list])=>{ list.sort((a,b)=>lsGameBatch(a.name)-lsGameBatch(b.name)||String(a.name).localeCompare(b.name)); const have=new Set(); for(const g of list){ const m=lsCanonMap(g.items); for(const k of keys) if(m[k]>0) have.add(k); }
+  const gl=[...groups.entries()].map(([base,list])=>{ list.sort((a,b)=>lsGameBatch(a.name)-lsGameBatch(b.name)||String(a.name).localeCompare(b.name)); const have=new Set(); for(const g of list){ const m=lsGameHold(g); for(const k of keys) if(m[k]>0) have.add(k); }
     return {base, list, covered:have.size, full:keys.length>0&&have.size===keys.length&&!LSR.prods.some(p=>!lsResolve(p.name,p.variation).t)}; }).sort((a,b)=>b.covered-a.covered||a.base.localeCompare(b.base));
   return {need, keys, all, dated, groups:gl, cover};
 }
@@ -2129,12 +2145,12 @@ function lsRenderReview(){
     else { const best=C.groups[0]; if(best&&best.covered>0) best.list.forEach(g=>LSR.games.add(g.id)); LSR.autoFull=!!(best&&best.full); } }
   for(const id of [...LSR.games]) if(!C.all.some(g=>g.id===id)) LSR.games.delete(id);          // a game closed meanwhile
   const sel=C.all.filter(g=>LSR.games.has(g.id));
-  const have={}; for(const g of sel){ const m=lsCanonMap(g.items); for(const k in m) have[k]=(have[k]||0)+m[k]; }
+  const have={}; for(const g of sel){ const m=lsGameHold(g); for(const k in m) have[k]=(have[k]||0)+m[k]; }
   let bad=0, short=0, skipU=0; const tracks=new Set(), orders=new Set();
   const rows=LSR.prods.map((p,i)=>{ const res=lsResolve(p.name,p.variation); const comp=lsComp(res); if(!res.t) bad++; if(res.t==='skip') skipU+=p.units;
     let gm='<span class="lsmut">—</span>';
     if(res.t&&res.t!=='skip'&&sel.length){ const parts=Object.keys(comp).map(k0=>{ const k=lsCanon(k0); const n=have[k]||0, w=C.need[k]||0; const ok=n>=w; if(!ok) short++; return '<span class="'+(ok?'lsok':'lswarn')+'" title="'+esc(lsItemName(k))+': the report needs '+fmtN(w)+', the selected games hold '+fmtN(n)+'">'+fmtN(n)+' / '+fmtN(w)+'</span>'; }); gm=parts.join(' · '); }
-    const tag=res.src==='rule'?'<span class="lstag rule">rule</span>':res.t?'<span class="lstag">same name</span>':'';
+    const tag=res.src==='rule'?'<span class="lstag rule">rule</span>':res.src==='export'?'<span class="lstag rule" title="Name saved in CPH INVENTORY → Prepare for export">export name</span>':res.t?'<span class="lstag">same name</span>':'';
     let sug=''; if(!res.t){ const sg=lsSuggest(p.name,2).filter(x=>x.sc>=.34); LSR.sug=LSR.sug||{}; LSR.sug[i]=sg;
       sug=sg.length?'<div class="lssug">Looks like: '+sg.map((x,j)=>'<button class="lschip" data-lsuse="'+i+':'+j+'" title="Use this and remember it">'+(x.t==='bundle'?'🧩 ':'')+esc(x.label)+(x.t==='item'&&x.sub&&norm(x.sub)!=='default'?' · '+esc(x.sub):'')+'</button>').join(' ')+'</div>':''; }
     return '<tr class="'+(!res.t?'lsrow-bad':res.t==='skip'?'lsrow-skip':'')+'"><td><b>'+esc(p.name)+'</b>'+(p.variation&&norm(p.variation)!=='default'?' <span class="lsmut">· '+esc(p.variation)+'</span>':'')+'</td><td class="num">'+fmtN(p.units)+'</td><td>'+lsTargetHTML(res)+' '+tag+sug+'</td><td class="num">'+gm+'</td><td class="act"><button class="btn sm'+(!res.t?' primary':'')+'" data-lsfix="'+i+'">'+(!res.t?'Match…':'Change')+'</button></td></tr>'; }).join('');
@@ -2169,7 +2185,7 @@ function lsRenderReview(){
     (bad?'<div class="lsnote err"><b>'+bad+' product name(s) are not in the inventory.</b> Press <b>Match…</b> and pick the product or bundle — the choice is remembered and used for every next report.</div>':'<div class="lsnote ok">Every product of the report is recognised.</div>')+
     '<div class="lsscroll"><table class="lstable"><thead><tr><th>In the report (after “s-”)</th><th class="num">Sold</th><th>Our inventory</th><th class="num" title="Units in the selected games / units the report needs">In the games / needed</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
     '<div class="eyebrow" style="margin:16px 0 6px">Games the packed units are written to</div>'+
-    '<p class="sub" style="font-size:12.5px;margin:0 0 8px">Found by the date of the file and the products inside. Packed units go to the <b>Sales report</b> of these games in CPH INVENTORY (Batch 1 first, then Batch 2), so the leftovers can be returned to the Stockroom from there.</p>'+gh+
+    '<p class="sub" style="font-size:12.5px;margin:0 0 8px">Found by the date of the file and the products inside. What this report says was sold goes to <b>Sold</b> in the Sales report of these games in CPH INVENTORY (Batch 1 first, then Batch 2) — load the report again to update it. What the packers scan goes to <b>Scanned</b> there.</p>'+gh+
     (noGames?'<div class="lsnote warn">No game is ticked — packed units would be taken straight off the <b>Stockroom</b> instead.</div>':short?'<div class="lsnote warn">'+short+' product(s) are short in the ticked games (orange numbers). You can go on: the missing units are written to the first game and it goes below zero for them.</div>':'')+
     (oth.length||rep.noTrack||rep.cancelled?'<details class="lsdet"><summary>Not imported: '+(oth.length?fmtN(oth.reduce((a,x)=>a+x[1],0))+' unit(s) of regular sales (no “s-”)':'')+(rep.noTrack?(oth.length?' · ':'')+fmtN(rep.noTrack)+' unit(s) without a tracking number':'')+(rep.cancelled?' · '+fmtN(rep.cancelled)+' cancelled':'')+'</summary>'+oth.map(x=>'<div class="lsmut">'+fmtN(x[1])+' × '+esc(x[0])+'</div>').join('')+'</details>':'')+
     '<div class="lsfoot"><button class="btn ghost" id="lsRulesFromReview">🔗 Name rules</button><div class="spacer" style="flex:1"></div><button class="btn ghost" id="lsCancel">Cancel</button><button class="btn primary lg" id="lsConfirm"'+(bad||!tracks.size||!ready?' disabled':'')+'>'+(!LSR.target?'Create shift '+esc(dname||''):(tpg||inShift)?'Update '+esc(rep.platform||''):'Add '+esc(rep.platform||'')+' to the shift')+' · '+fmtN(tracks.size)+' parcels</button></div>';
@@ -2218,6 +2234,7 @@ async function lsConfirm(){
     catch(e){ toast('Could not create the shift: '+(e&&e.message||e),'err',4200); return; }
     _pendingShift=null; renderShiftStage(); setShift(id);
     gstatus('ord','✓ Shift “'+name+'” created · '+plat+' · '+n+' parcels from “'+rep.fileName+'”'+(games.length?' · games: '+gameNames.join(', '):' · no game linked — units leave the Stockroom')+'.','ok');
+    if(games.length){ try{ await lsReportSold(id, plat, platforms[plat].orders, rep.fileName||'', games, name); }catch(e){ toast('Sold was not written to the games: '+(e&&e.message||e),'err',6000); } }
     toast('Shift “'+name+'” created · '+plat+' · '+n+' parcels','ok',3200);
     { const cb=$('#continueBtn'); if(cb) cb.disabled=false; }
     return;
@@ -2238,6 +2255,7 @@ async function lsConfirm(){
     try{ await pk.update(up); sh.pgames=pgs; sh.games=uni.length?uni:null; sh.gameNames=uni.length?uniN:null; }catch(e){ toast('Could not save the games of '+plat,'err',4000); } }
   gstatus('ord','Shift “'+name+'” · '+plat+' · '+n+' parcels in “'+rep.fileName+'”.','ok');
   await syncShiftOrders({__ls:true, platforms}, '“'+(rep.fileName||'the file')+'” ('+plat+')');
+  if(games.length){ try{ await lsReportSold(target, plat, platforms[plat].orders, rep.fileName||'', games, name); }catch(e){ toast('Sold was not written to the games: '+(e&&e.message||e),'err',6000); } }
   { const cb=$('#continueBtn'); if(cb) cb.disabled=false; }
 }
 
@@ -2307,59 +2325,144 @@ async function lsGameMove(IR, sid, fk, qty, note, ref, back){
   await IR.child('subs/'+sid+'/items/'+fk).transaction(c=>{ const v=(+c||0)+(back?qty:-qty); return v===0?null:v; });
   await IR.child('subs/'+sid+'/sold/'+fk).transaction(c=>{ const v=(+c||0)+(back?-qty:qty); return v===0?null:v; });
 }
-async function lsDeductFromGames(shiftId, orderKey, order, games, mref){
-  const IR=rcInvRoot(); const tag=(order.platform?order.platform+' ':'')+(order.trackingId||''); const ref=safeKey(shiftId)+'_'+safeKey(orderKey);
-  const orig={};          // canon key → the catalog key, for a product no game has a line for
-  const G={}; for(const sid of games){ try{ const v=(await IR.child('subs/'+sid).once('value')).val(); if(v&&v.kind==='game'){ const g=G[sid]={items:Object.assign({},v.items||{}), bundles:JSON.parse(JSON.stringify(v.bundles||{})), raw:v, ck:{}};
-      for(const src of [v.sold, v.start, v.items]) for(const k in (src||{})) g.ck[lsCanon(k)]=k;                 // the key this game really uses for the product
-      g.key=fk=>g.ck[lsCanon(fk)]||orig[lsCanon(fk)]||fk; } }catch(e){} }
-  const ids=games.filter(s=>G[s]);
-  if(!ids.length){ await mref.set(null); toast('The games of this shift were not found in CPH INVENTORY — the units of '+tag+' were NOT written anywhere','err',7000); return null; }
-  /* what the order needs */
-  const loose=new Map(), bun=new Map();
+/* ---- games: Sold comes from the loaded report, Scanned from the packers ----
+   • Loading (or re-loading) a platform's report writes what the report says was sold into the Sales report of the
+     platform's games: Sold goes up, the units leave the game. Each load is compared with what the same shift and
+     platform wrote before (subs/<game>/rep/<shift__platform>), and only the difference is written — so a report can
+     be loaded again and again.
+   • Packing an order no longer touches Sold or the stock of the game: it adds to Scanned (subs/<game>/scanned).
+   Batch 1 is filled first, then Batch 2. */
+function lsOrderNeed(order, packedOnly){
+  const loose=new Map(), bun=new Map(), orig={};
   for(const it of (order.items||[])){
-    if(it.packed===false || (it.status && it.status!=='ok')) continue;
+    if(packedOnly && (it.packed===false || (it.status && it.status!=='ok'))) continue;
     const qty=Math.max(0, +it.qty||1); if(!qty) continue;
     const ik=S.inventory[it.invKey]?it.invKey:keyOf(it.name, it.variation||''); const fk=lsCanon(invFbKey(ik)); if(!orig[fk]) orig[fk]=invFbKey(ik);
     if(it.bd&&+it.per>0){ const e=bun.get(it.bd)||[]; e.push({fk, qty, per:+it.per}); bun.set(it.bd,e); } else loose.set(fk,(loose.get(fk)||0)+qty);
   }
-  const ops=[], short=[];
-  for(const [bd,lines] of bun){
-    let n=Math.min(...lines.map(l=>Math.floor(l.qty/l.per)));
+  const bn=new Map();
+  for(const [bd,lines] of bun){ const n=Math.min(...lines.map(l=>Math.floor(l.qty/l.per)));
     for(const l of lines){ const rest=l.qty-n*l.per; if(rest>0) loose.set(l.fk,(loose.get(l.fk)||0)+rest); }
+    if(n>0) bn.set(bd,{n, lines}); }
+  return {loose, bun:bn, orig};
+}
+async function lsLoadGames(IR, games, orig){
+  const G={}; for(const sid of games){ try{ const v=(await IR.child('subs/'+sid).once('value')).val(); if(v&&v.kind==='game'){ const g=G[sid]={items:Object.assign({},v.items||{}), bundles:JSON.parse(JSON.stringify(v.bundles||{})), raw:v, ck:{}};
+      for(const src of [v.sold, v.start, v.items, v.scanned]) for(const k in (src||{})) g.ck[lsCanon(k)]=k;                 // the key this game really uses for the product
+      g.key=fk=>g.ck[lsCanon(fk)]||(orig||{})[lsCanon(fk)]||fk; } }catch(e){} }
+  return G;
+}
+const lsRepKey=(shiftId, platform)=>invFbKey(safeKey(shiftId)+'__'+safeKey(platform||''));
+function lsSumOps(ops){ const by={}; for(const o of ops){ if(!o||!o.sub) continue; const e=by[o.sub]||(by[o.sub]={s:{}, b:{}, comp:{}, nm:{}});
+    if(o.t==='s') e.s[o.fk]=(e.s[o.fk]||0)+(+o.qty||0); else if(o.t==='b'){ e.b[o.bid]=(e.b[o.bid]||0)+(+o.n||0); e.comp[o.bid]=o.comp||{}; e.nm[o.bid]=o.nm||''; } } return by; }
+/* what the report of one platform says was sold → the Sales report of that platform's games */
+async function lsReportSold(shiftId, platform, orders, label, gamesOpt, nameOpt){
+  const IR=rcInvRoot(); const games=gamesOpt||lsOrderGames(shiftId, platform); if(!IR||!games.length) return null;
+  const rk=lsRepKey(shiftId, platform); const tag=(platform||'report')+' · '+(nameOpt||shiftName(shiftId));
+  const need={loose:new Map(), bun:new Map(), orig:{}};
+  for(const o of orders){ const n=lsOrderNeed(o,false); Object.assign(need.orig,n.orig); for(const [k,q] of n.loose) need.loose.set(k,(need.loose.get(k)||0)+q); for(const [bd,x] of n.bun){ const e=need.bun.get(bd)||{n:0}; e.n+=x.n; e.lines=x.lines; need.bun.set(bd,e); } }
+  const G=await lsLoadGames(IR, games, need.orig); const known=games.filter(s=>G[s]); if(!known.length){ toast('The games of '+tag+' were not found in CPH INVENTORY — Sold was not updated','err',7000); return null; }
+  const closed=known.filter(s=>G[s].raw.status==='closed'); const ids=known.filter(s=>G[s].raw.status!=='closed');
+  /* what this shift + platform wrote before */
+  const prev={}; let any=false; for(const sid of known){ const r=(G[sid].raw.rep||{})[rk]; if(r){ any=true; prev[sid]={s:Object.assign({},r.s||{}), b:Object.assign({},r.b||{})}; } }
+  if(!any && shiftId===CUR_SHIFT){            // packed by an older build: those scans went straight to Sold — they become the starting point and move to Scanned
+    const old=[]; const marks=[]; for(const o of ((S.platforms[platform]||{}).orders||[])){ const m=o.deducted; if(!m||!m.games||m.scan) continue; const ops=m.ops?(Array.isArray(m.ops)?m.ops:Object.values(m.ops)):[]; ops.forEach(x=>old.push(x)); marks.push(o._key); }
+    if(old.length){ const by=lsSumOps(old);
+      for(const sid in by){ if(!G[sid]) continue; prev[sid]={s:Object.assign({},by[sid].s), b:Object.assign({},by[sid].b)};
+        try{ await IR.child('subs/'+sid+'/rep/'+rk).set({s:by[sid].s, b:Object.keys(by[sid].b).length?by[sid].b:null, at:Date.now(), by:MY_NAME||'', shift:shiftId, platform:platform||'', note:'carried over from packing scans'});
+          for(const fk in by[sid].s) await IR.child('subs/'+sid+'/scanned/'+fk).transaction(c=>(+c||0)+by[sid].s[fk]);
+          for(const bid in by[sid].b){ await IR.child('subs/'+sid+'/scannedBundles/'+bid).transaction(c=>(+c||0)+by[sid].b[bid]); const comp=by[sid].comp[bid]||{}; for(const k in comp) await IR.child('subs/'+sid+'/scanned/'+k).transaction(c=>(+c||0)+by[sid].b[bid]*(+comp[k]||1)); }
+        }catch(e){} }
+      for(const k of marks){ try{ await pk.child('shifts/'+shiftId+'/orders/'+k+'/deducted/scan').set(true); }catch(e){} } }
+  }
+  /* the games as they would be without this platform's earlier numbers */
+  for(const sid of ids){ const p=prev[sid]; if(!p) continue; const g=G[sid];
+    for(const fk in p.s) g.items[fk]=(+g.items[fk]||0)+(+p.s[fk]||0);
+    for(const bid in p.b){ const b=g.bundles[bid]; const n=+p.b[bid]||0; if(!b){ continue; } b.count=(+b.count||0)+n; for(const k in (b.items||{})) g.items[k]=(+g.items[k]||0)+n*(+b.items[k]||1); } }
+  /* spread the report over the games: prepared bundles first, then single units */
+  const want={}; ids.forEach(s=>want[s]={s:{}, b:{}}); const loose=new Map(need.loose); const short=[];
+  for(const [bd,x] of need.bun){ let n=x.n;
     for(const sid of ids){ if(n<=0) break; for(const bid in G[sid].bundles){ if(n<=0) break; const b=G[sid].bundles[bid]; if(!b||b.def!==bd||!(+b.count>0)) continue;
-      const t=Math.min(+b.count, n); const comp={}; for(const k in (b.items||{})) comp[k]=+b.items[k]||1;
-      ops.push({t:'b', sub:sid, bid, n:t, comp, nm:b.name||''}); b.count-=t; for(const k in comp) G[sid].items[k]=(+G[sid].items[k]||0)-t*comp[k]; n-=t; } }
-    if(n>0) for(const l of lines) loose.set(l.fk,(loose.get(l.fk)||0)+n*l.per);          // no prepared bundle left → single units
-  }
+      const t=Math.min(+b.count, n); want[sid].b[bid]=(want[sid].b[bid]||0)+t; b.count-=t; for(const k in (b.items||{})) G[sid].items[k]=(+G[sid].items[k]||0)-t*(+b.items[k]||1); n-=t; } }
+    if(n>0) for(const l of (x.lines||[])) loose.set(l.fk,(loose.get(l.fk)||0)+n*l.per); }
   const reserved=(sid,fk)=>{ let r=0; for(const bid in G[sid].bundles){ const b=G[sid].bundles[bid]; if(b&&b.items) for(const k in b.items) if(lsCanon(k)===fk) r+=(+b.count||0)*(+b.items[k]||1); } return r; };
-  for(const [fk,need0] of loose){ let need=need0;
-    for(const sid of ids){ if(need<=0) break; const gk=G[sid].key(fk); const fr=(+G[sid].items[gk]||0)-reserved(sid,fk); const t=Math.min(Math.max(fr,0), need); if(t>0){ ops.push({t:'s', sub:sid, fk:gk, qty:t}); G[sid].items[gk]=(+G[sid].items[gk]||0)-t; need-=t; } }
-    if(need>0){ const sid=ids.find(s=>lsCanon(fk) in G[s].ck)||ids[0]; const gk=G[sid].key(fk);        // the games are short → the game goes below zero
-      const ex=ops.find(o=>o.t==='s'&&o.sub===sid&&o.fk===gk); if(ex) ex.qty+=need; else ops.push({t:'s', sub:sid, fk:gk, qty:need}); short.push({name:lsItemName(fk), qty:need}); }
+  if(ids.length) for(const [fk,need0] of loose){ let left=need0;
+    for(const sid of ids){ if(left<=0) break; const gk=G[sid].key(fk); const fr=(+G[sid].items[gk]||0)-reserved(sid,fk); const t=Math.min(Math.max(fr,0), left); if(t>0){ want[sid].s[gk]=(want[sid].s[gk]||0)+t; G[sid].items[gk]=(+G[sid].items[gk]||0)-t; left-=t; } }
+    if(left>0){ const sid=ids.find(s=>lsCanon(fk) in G[s].ck)||ids[0]; const gk=G[sid].key(fk); want[sid].s[gk]=(want[sid].s[gk]||0)+left; short.push({name:lsItemName(fk), qty:left}); } }
+  /* write only what changed */
+  const note='Sales report · '+tag+(label?' · '+label:''); let up=0, down=0, failed=0;
+  for(const sid of ids){ const w=want[sid], p=prev[sid]||{s:{}, b:{}}; const g=G[sid]; let touched=false;
+    const sk=new Set(Object.keys(w.s).concat(Object.keys(p.s))), bk=new Set(Object.keys(w.b).concat(Object.keys(p.b)));
+    const hasDelta=[...sk].some(k=>(+w.s[k]||0)!==(+p.s[k]||0))||[...bk].some(k=>(+w.b[k]||0)!==(+p.b[k]||0));
+    if(hasDelta){ try{ await lsGameStart(IR, sid, g.raw); }catch(e){} }
+    for(const fk of sk){ const d=(+w.s[fk]||0)-(+p.s[fk]||0); if(!d) continue;
+      try{ await lsGameMove(IR, sid, fk, Math.abs(d), note, rk, d<0);
+        await IR.child('subs/'+sid+'/sales').push(Object.assign({ts:Date.now(), by:MY_NAME||'', item:fk, name:lsItemName(fk)+(d<0?' · report updated':''), qty:d, report:true, src:'station-ls', ref:tag}, d<0?{reversed:true}:{}));
+        if(d>0) up+=d; else down-=d; touched=true; }catch(e){ failed++; w.s[fk]=+p.s[fk]||0; } }
+    for(const bid of bk){ const d=(+w.b[bid]||0)-(+p.b[bid]||0); if(!d) continue; const b=(g.raw.bundles||{})[bid]; if(!b){ continue; } const comp={}; for(const k in (b.items||{})) comp[k]=+b.items[k]||1;
+      try{ for(const k in comp){ await lsGameMove(IR, sid, k, Math.abs(d)*comp[k], note+' · bundle '+(b.name||''), rk, d<0); if(d>0) up+=d*comp[k]; else down-=d*comp[k]; }
+        await IR.child('subs/'+sid+'/bundles/'+bid+'/count').transaction(c=>Math.max(0,(+c||0)-d));
+        await IR.child('subs/'+sid+'/soldBundles/'+bid).transaction(c=>{ const v=(+c||0)+d; return v>0?v:null; });
+        await IR.child('subs/'+sid+'/sales').push(Object.assign({ts:Date.now(), by:MY_NAME||'', bundle:bid, name:(b.name||'bundle')+(d<0?' · report updated':''), qty:d, items:comp, report:true, src:'station-ls', ref:tag}, d<0?{reversed:true}:{}));
+        touched=true; }catch(e){ failed++; w.b[bid]=+p.b[bid]||0; } }
+    const sv={}, bv={}; for(const k in w.s) if(+w.s[k]) sv[k]=+w.s[k]; for(const k in w.b) if(+w.b[k]) bv[k]=+w.b[k];
+    if(touched||hasDelta||(g.raw.rep||{})[rk]){ try{ await IR.child('subs/'+sid+'/rep/'+rk).set((Object.keys(sv).length||Object.keys(bv).length)?{s:Object.keys(sv).length?sv:null, b:Object.keys(bv).length?bv:null, at:Date.now(), by:MY_NAME||'', shift:shiftId, platform:platform||'', file:label||''}:null); }catch(e){} }
   }
-  /* write */
-  const done=[], skipped=[]; let units=0; const note='Live stream order · '+tag;
-  for(const sid of new Set(ops.map(o=>o.sub))){ try{ await lsGameStart(IR, sid, G[sid].raw); }catch(e){} }
+  try{ await pk.child('shiftIndex/'+shiftId+'/soldAt/'+safeKey(platform||'')).set(Date.now()); const sh=SHIFTS[shiftId]; if(sh){ sh.soldAt=sh.soldAt||{}; sh.soldAt[safeKey(platform||'')]=Date.now(); } }catch(e){}
+  const total=[...need.loose.values()].reduce((a,b)=>a+b,0)+[...need.bun.values()].reduce((a,x)=>a+x.n*(x.lines||[]).reduce((q,l)=>q+l.per,0),0);
+  if(failed) toast(failed+' line(s) of '+tag+' could not be written to the games — load the report again','err',7000);
+  else if(closed.length&&!ids.length) toast('The games of '+tag+' are closed — reopen them in CPH INVENTORY and load the report again to update Sold','warn',7000);
+  else if(up||down) toast('Sales report of the games updated · '+tag+': '+(up?'+'+fmtN(up):'')+(up&&down?' / ':'')+(down?'−'+fmtN(down):'')+' units sold'+(short.length?' · not enough in the games for '+short.map(x=>x.qty+' × '+x.name).join('; ')+' (the game is below zero)':''),short.length?'warn':'ok',short.length?7000:4200);
+  return {total, up, down, short};
+}
+/* a shift loaded before this build: its Sold is filled from the orders the first time someone packs */
+async function lsEnsureSold(shiftId, platform){
+  const pkey=safeKey(platform||''); const sh=SHIFTS[shiftId]||{}; if(sh.soldAt&&sh.soldAt[pkey]) return; if(shiftId!==CUR_SHIFT) return;
+  try{ const c=await pk.child('shiftIndex/'+shiftId+'/soldAt/'+pkey).transaction(cur=>{ if(cur) return; return Date.now(); }); sh.soldAt=sh.soldAt||{}; sh.soldAt[pkey]=Date.now(); if(!c.committed) return; }catch(e){ return; }
+  const orders=((S.platforms[platform]||{}).orders||[]).slice(); if(!orders.length) return;
+  try{ await lsReportSold(shiftId, platform, orders, 'orders of the shift'); }catch(e){ console.warn('sold',e); }
+}
+async function lsDeductFromGames(shiftId, orderKey, order, games, mref){
+  const IR=rcInvRoot(); const tag=(order.platform?order.platform+' ':'')+(order.trackingId||'');
+  await lsEnsureSold(shiftId, order.platform);
+  const need=lsOrderNeed(order,true); const G=await lsLoadGames(IR, games, need.orig);
+  const ids=games.filter(s=>G[s]);
+  if(!ids.length){ await mref.set(null); toast('The games of this shift were not found in CPH INVENTORY — the units of '+tag+' were NOT written anywhere','err',7000); return null; }
+  /* Scanned fills the game where units are sold but not scanned yet (Batch 1 first) */
+  const sc={}, scb={}; ids.forEach(s=>{ sc[s]=Object.assign({},G[s].raw.scanned||{}); scb[s]=Object.assign({},G[s].raw.scannedBundles||{}); });
+  const ops=[]; const loose=new Map(need.loose);
+  for(const [bd,x] of need.bun){ let n=x.n;
+    for(const pass of [0,1]){ for(const sid of ids){ if(n<=0) break; for(const bid in G[sid].bundles){ if(n<=0) break; const b=G[sid].bundles[bid]; if(!b||b.def!==bd) continue;
+        const room=pass?n:Math.max(0,(+((G[sid].raw.soldBundles||{})[bid])||0)-(+scb[sid][bid]||0)); const t=Math.min(room,n); if(t<=0) continue;
+        const comp={}; for(const k in (b.items||{})) comp[k]=+b.items[k]||1; ops.push({t:'b', sub:sid, bid, n:t, comp, nm:b.name||''}); scb[sid][bid]=(+scb[sid][bid]||0)+t; for(const k in comp) sc[sid][k]=(+sc[sid][k]||0)+t*comp[k]; n-=t; } } }
+    if(n>0) for(const l of (x.lines||[])) loose.set(l.fk,(loose.get(l.fk)||0)+n*l.per); }
+  for(const [fk,need0] of loose){ let left=need0;
+    for(const sid of ids){ if(left<=0) break; const gk=G[sid].key(fk); const room=Math.max(0,(+((G[sid].raw.sold||{})[gk])||0)-(+sc[sid][gk]||0)); const t=Math.min(room,left); if(t>0){ ops.push({t:'s', sub:sid, fk:gk, qty:t}); sc[sid][gk]=(+sc[sid][gk]||0)+t; left-=t; } }
+    if(left>0){ const sid=ids.find(s=>lsCanon(fk) in G[s].ck)||ids[0]; const gk=G[sid].key(fk); const ex=ops.find(o=>o.t==='s'&&o.sub===sid&&o.fk===gk); if(ex) ex.qty+=left; else ops.push({t:'s', sub:sid, fk:gk, qty:left}); } }
+  const done=[], skipped=[]; let units=0;
   for(const o of ops){
     try{
-      if(o.t==='s'){ await lsGameMove(IR, o.sub, o.fk, o.qty, note, ref, false); await IR.child('subs/'+o.sub+'/sales').push({ts:Date.now(), by:MY_NAME||'', item:o.fk, name:lsItemName(o.fk), qty:o.qty, report:true, src:'station-ls', ref:tag}); units+=o.qty; done.push({t:'s', sub:o.sub, fk:o.fk, qty:o.qty}); }
-      else { for(const k in o.comp){ await lsGameMove(IR, o.sub, k, o.n*o.comp[k], note+' · bundle '+o.nm, ref, false); units+=o.n*o.comp[k]; }
-        await IR.child('subs/'+o.sub+'/bundles/'+o.bid+'/count').transaction(c=>Math.max(0,(+c||0)-o.n));
-        await IR.child('subs/'+o.sub+'/soldBundles/'+o.bid).transaction(c=>(+c||0)+o.n);
-        await IR.child('subs/'+o.sub+'/sales').push({ts:Date.now(), by:MY_NAME||'', bundle:o.bid, name:o.nm, qty:o.n, items:o.comp, report:true, src:'station-ls', ref:tag});
+      if(o.t==='s'){ await IR.child('subs/'+o.sub+'/scanned/'+o.fk).transaction(c=>(+c||0)+o.qty); units+=o.qty; done.push({t:'s', sub:o.sub, fk:o.fk, qty:o.qty}); }
+      else { for(const k in o.comp){ await IR.child('subs/'+o.sub+'/scanned/'+k).transaction(c=>(+c||0)+o.n*o.comp[k]); units+=o.n*o.comp[k]; }
+        await IR.child('subs/'+o.sub+'/scannedBundles/'+o.bid).transaction(c=>(+c||0)+o.n);
         done.push({t:'b', sub:o.sub, bid:o.bid, n:o.n, comp:o.comp, nm:o.nm}); }
     }catch(err){ skipped.push({name:o.t==='s'?lsItemName(o.fk):'bundle '+o.nm, qty:o.t==='s'?o.qty:o.n, why:'could not write to CPH INVENTORY'}); }
   }
-  const marker={at:Date.now(), by:MY_NAME||'', units, games:true, ops:done.length?done:null, short:short.length?short:null, skipped:skipped.length?skipped:null};
+  const marker={at:Date.now(), by:MY_NAME||'', units, games:true, scan:true, ops:done.length?done:null, skipped:skipped.length?skipped:null};
   await mref.set(marker);
-  if(skipped.length) toast(skipped.length+' line(s) of '+tag+' could not be written to the games: '+skipped.map(x=>x.name).join('; '),'warn',6000);
-  else if(short.length) toast('Not enough in the games for '+tag+': '+short.map(x=>x.qty+' × '+x.name).join('; ')+' — written anyway, the game is below zero','warn',6000);
+  if(skipped.length) toast(skipped.length+' line(s) of '+tag+' could not be written to Scanned in the games: '+skipped.map(x=>x.name).join('; '),'warn',6000);
   return marker;
 }
 async function lsUndeductFromGames(shiftId, orderKey, order, mref){
   const IR=rcInvRoot(); const m=order.deducted; const ops=m.ops?(Array.isArray(m.ops)?m.ops:Object.values(m.ops)):[];
   const tag=(order.platform?order.platform+' ':'')+(order.trackingId||''); const ref=safeKey(shiftId)+'_'+safeKey(orderKey); const note='Order reopened · '+tag+' · put back';
+  const dec=c=>n=>{ const v=(+n||0)-c; return v>0?v:null; };
+  if(m.scan){                                  // packed by this build: only Scanned goes back, Sold stays as the report says
+    for(const o of ops){ if(!o) continue;
+      try{ if(o.t==='s') await IR.child('subs/'+o.sub+'/scanned/'+o.fk).transaction(dec(+o.qty||0));
+        else { const comp=o.comp||{}; for(const k in comp) await IR.child('subs/'+o.sub+'/scanned/'+k).transaction(dec(o.n*(+comp[k]||1))); await IR.child('subs/'+o.sub+'/scannedBundles/'+o.bid).transaction(dec(+o.n||0)); }
+      }catch(e){ toast('Could not take a line of '+tag+' off Scanned','err',5000); } }
+    await mref.set(null); return; }
   for(const o of ops){ if(!o) continue;
     try{
       if(o.t==='s'){ await lsGameMove(IR, o.sub, o.fk, o.qty, note, ref, true); await IR.child('subs/'+o.sub+'/sales').push({ts:Date.now(), by:MY_NAME||'', item:o.fk, name:lsItemName(o.fk)+' · order reopened', qty:-o.qty, report:true, reversed:true, src:'station-ls', ref:tag}); }
@@ -3848,7 +3951,7 @@ function renderShiftBar(){
   }).join('');
   if(IS_ADMIN) h+='<button class="shiftchip" id="shiftAddChip">＋ New shift</button>';
   if(LS_MODE && CUR_SHIFT){ const gn=(SHIFTS[CUR_SHIFT]||{}).gameNames; const names=gn?(Array.isArray(gn)?gn:Object.values(gn)):[];
-    h+='<span class="shiftchip frozen" style="cursor:default" title="'+esc(names.length?'Packed units are written to the Sales report of: '+names.join(' · '):'No game is linked to this shift — packed units are taken off the Stockroom')+'">'+(names.length?'🎲 '+esc(names.length===1?names[0]:names.length+' games'):'🗄 Stockroom')+'</span>';
+    h+='<span class="shiftchip frozen" style="cursor:default" title="'+esc(names.length?'The loaded reports fill Sold, packing fills Scanned in the Sales report of: '+names.join(' · '):'No game is linked to this shift — packed units are taken off the Stockroom')+'">'+(names.length?'🎲 '+esc(names.length===1?names[0]:names.length+' games'):'🗄 Stockroom')+'</span>';
     if(IS_ADMIN) h+='<button class="shiftchip" id="lsRulesChip">🔗 Name rules</button>';
     if(IS_ADMIN){ const st=lsStaleOrders().length; if(st) h+='<button class="shiftchip todo" id="lsFixChip" title="A bundle or a product of the catalog was changed after these orders were loaded">🧩 Update '+st+' waiting order(s) — bundle / product changed</button>'; } }
   if(!LS_MODE && frozen()) h+='<span class="shiftchip frozen" title="An inventory count is running — orders packed now are queued and applied to the shelves when the count is synced in Inventory">❄ Count in progress · deductions queued</span>';
