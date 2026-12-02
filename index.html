@@ -672,7 +672,9 @@ th[data-rsort],th[data-psort]{cursor:pointer; user-select:none; white-space:nowr
 th[data-rsort]:hover,th[data-psort]:hover{color:var(--accent)}
 th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
 .filterinfo{font-size:12.5px; color:var(--faint); margin:-8px 0 14px}
-@media print{ .toolbar,.shiftbar,#shiftModal{display:none !important} }
+@media print{ .toolbar,.shiftbar,#shiftModal,.repjump{display:none !important} }
+.repjump{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:8px;z-index:40}
+.repjump .btn{box-shadow:0 6px 18px rgba(0,0,0,.45);min-width:104px;justify-content:center}
 
 /* ============================================================
    PACKING MODE — packer's own screen (phone-first, hands-free)
@@ -800,6 +802,8 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
     <div style="display:flex; align-items:center; gap:12px; margin-bottom:10px; flex-wrap:wrap">
       <button class="btn ghost" id="packMenuBtn">← Main menu</button>
       <div class="eyebrow" style="margin:0">Pick &amp; pack</div>
+      <div class="spacer"></div>
+      <button class="btn hide" id="modeSwitchBtn"></button>
     </div>
     <h1 style="margin-bottom:14px">Pick a platform to pack</h1>
     <div style="display:flex; gap:12px; margin-bottom:18px; flex-wrap:wrap">
@@ -982,6 +986,7 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
     <div class="filterinfo hide" id="reportFilterInfo"></div>
     <div class="statgrid" id="reportStats"></div>
     <div id="reportBody"></div>
+    <div class="repjump" id="repJump"><button class="btn" id="repTop" title="To the top of the report">⤒ Top</button><button class="btn" id="repBottom" title="To the end of the report">⤓ Bottom</button></div>
   </section>
 
   <!-- ============ PACK LOG (admin) ============ -->
@@ -1124,7 +1129,7 @@ const EXTERNAL_MODES = {
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-11-30a · Live Stream: Sold of a game comes from the loaded report, packing fills Scanned · export names from CPH INVENTORY are recognised';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-02a · admins switch between Pick & Pack and Live Stream Pick & Pack with one button · Shift report: not-packed total per product, Top / Bottom buttons';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -1784,6 +1789,8 @@ function connect(){
   pk.child('shiftIndex').once('value').then(async snap=>{
     if(LS_MODE){ if(!lsAllowed()){ toast('Your role has no access to Live Stream Pick & Pack','warn',4000); setTimeout(()=>{ location.href=location.pathname; },1500); return; } goPlatforms(); return; }
     if(IS_ADMIN && !snap.exists()) await migrateLegacyShift();
+    let jump=false; try{ jump=sessionStorage.getItem('ps_goto_pack')==='1'; sessionStorage.removeItem('ps_goto_pack'); }catch(e){}
+    if(jump && IS_ADMIN){ goPlatforms(); return; }      /* came here with the switch button of Live Stream Pick & Pack */
     goMenu();
   });
 }
@@ -3885,7 +3892,14 @@ function reportBodyHTML(r, opts){
     b+='</tbody></table></div>';
   }
   for(const k in r.packedItems){ const items=Object.values(r.packedItems[k]).sort((a,b)=>b.qty-a.qty); if(!items.length)continue; b+='<div class="tabsec"><h2>Packed items — '+esc(k)+'</h2><table><thead><tr><th>Item</th><th>Variation</th><th class="num">Qty</th></tr></thead><tbody>'; for(const it of items) b+='<tr><td>'+esc(it.name)+'</td><td>'+esc(it.variation||'—')+'</td><td class="num">'+it.qty+'</td></tr>'; b+='</tbody></table></div>'; }
-  if(r.unpackArr.length){ b+='<div class="tabsec"><h2 style="color:var(--err)">Not-packed items</h2><table><thead><tr><th>Platform</th><th>Label</th><th>From</th><th>Item</th><th class="num">Qty</th><th>Reason</th><th>Packer</th></tr></thead><tbody>'; for(const u of r.unpackArr) b+='<tr><td>'+esc(u.platform)+'</td><td class="mono">'+esc(u.trackingId)+'</td><td>'+(u.partial?'<span class="statustag st-partial">partial</span>':'<span class="statustag st-blocked">not packed</span>')+'</td><td>⛔ '+esc(u.name)+(u.variation?' · '+esc(u.variation):'')+'</td><td class="num">'+u.qty+'</td><td>'+esc(u.reason)+'</td><td>'+esc(u.by||'—')+'</td></tr>'; b+='</tbody></table></div>'; }
+  if(r.unpackArr.length){ b+='<div class="tabsec"><h2 style="color:var(--err)">Not-packed items</h2><table><thead><tr><th>Platform</th><th>Label</th><th>From</th><th>Item</th><th class="num">Qty</th><th>Reason</th><th>Packer</th></tr></thead><tbody>'; for(const u of r.unpackArr) b+='<tr><td>'+esc(u.platform)+'</td><td class="mono">'+esc(u.trackingId)+'</td><td>'+(u.partial?'<span class="statustag st-partial">partial</span>':'<span class="statustag st-blocked">not packed</span>')+'</td><td>⛔ '+esc(u.name)+(u.variation?' · '+esc(u.variation):'')+'</td><td class="num">'+u.qty+'</td><td>'+esc(u.reason)+'</td><td>'+esc(u.by||'—')+'</td></tr>'; b+='</tbody></table></div>';
+    /* the same lines added up per product: how many, why, who, where */
+    const tot=new Map(); for(const u of r.unpackArr){ const key=norm(u.name)+'||'+norm(u.variation||''); let t=tot.get(key); if(!t){ t={name:u.name,variation:u.variation,qty:0,reasons:[],by:[],plats:[]}; tot.set(key,t); }
+      t.qty+=+u.qty||0; const add=(arr,v)=>{ v=String(v==null?'':v).trim(); if(v&&v!=='—'&&!arr.some(x=>norm(x)===norm(v))) arr.push(v); }; add(t.reasons,u.reason); add(t.by,u.by); add(t.plats,u.platform); }
+    const rows=[...tot.values()].sort((a,b)=>b.qty-a.qty||String(a.name).localeCompare(String(b.name))); const sum=rows.reduce((a,t)=>a+t.qty,0);
+    b+='<div class="tabsec" id="repNpTotal"><h2 style="color:var(--err)">Not-packed items — total</h2><table><thead><tr><th>Item</th><th class="num">Qty</th><th>Reason</th><th>Packer</th><th>Platforms</th></tr></thead><tbody>';
+    for(const t of rows) b+='<tr><td>⛔ '+esc(t.name)+(t.variation&&norm(t.variation)!=='default'?' · '+esc(t.variation):'')+'</td><td class="num"><b>'+t.qty+'</b></td><td>'+esc(t.reasons.join(', ')||'—')+'</td><td>'+esc(t.by.join(', ')||'—')+'</td><td>'+esc(t.plats.join(', ')||'—')+'</td></tr>';
+    b+='<tr><td><b>Total · '+rows.length+' product(s)</b></td><td class="num"><b>'+sum+'</b></td><td></td><td></td><td></td></tr></tbody></table></div>'; }
   return b;
 }
 function stat(n,l,cls){ return '<div class="stat '+(cls||'')+'"><div class="n">'+n+'</div><div class="l">'+l+'</div></div>'; }
@@ -4573,6 +4587,7 @@ function showSetupNote(){
 }
 function applyRole(){
   const a=IS_ADMIN;
+  { const ms=$('#modeSwitchBtn'); if(ms){ ms.classList.toggle('hide', !a); ms.innerHTML=LS_MODE?'📦 Open Pick &amp; Pack':'🎬 Open Live Stream Pick &amp; Pack'; ms.title=LS_MODE?'Go straight to Pick & Pack (warehouse orders)':'Go straight to Live Stream Pick & Pack'; ms.onclick=()=>{ if(LS_MODE){ try{ sessionStorage.setItem('ps_goto_pack','1'); }catch(e){} } location.href=location.pathname+(LS_MODE?'':'?mode=ls'); }; } }   /* admins move between the two teams without the main menu */
   ['loadDataBtn','pullOrdersBtn','updInvBtn','wipeBtn'].forEach(id=>{ const el=$('#'+id); if(el) el.classList.toggle('hide', !a); });
   const aa=$('#adminActions'); if(aa) aa.classList.toggle('hide', !a);
   $('#meName').textContent = MY_NAME + (window.CPAuth&&CPAuth.user?' · '+CPAuth.user.roleLabel:(a?' · admin':''));
@@ -4816,6 +4831,7 @@ $('#rvBack').onclick=()=>{ rvFrom==='menu'?goMenu():goPlatforms(); };
 $('#rvFile').addEventListener('change',e=>{ [...e.target.files].forEach(loadReportFile); e.target.value=''; });
 $('#rvExport').onclick=exportMergedCSV;
 $('#reportBack').onclick=()=>{ reportFrom==='menu'?goMenu():goPlatforms(); };
+$('#repTop').onclick=()=>{ window.scrollTo({top:0,behavior:'smooth'}); }; $('#repBottom').onclick=()=>{ window.scrollTo({top:Math.max(document.documentElement.scrollHeight,document.body.scrollHeight),behavior:'smooth'}); };
 $('#csvBtn').onclick=exportCSV;
 $('#csvSplitBtn').onclick=exportCSVPerShift;
 $('#drivePubBtn').onclick=publishSelectedReports;
