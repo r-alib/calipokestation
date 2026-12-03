@@ -310,9 +310,13 @@ const CFG = {
      CALIPOKE STATION → New Shipment → New items; read-only here, straight from the station database */
   NI_PATH: 'packstation/receiving/newItems',
   CACHE_VERSION: 4,
-  /* average cost per unit (USD) — a copy of the Supabase table, refreshed hourly by the Apps Script of the
-     CPH Inventory Tracker into the station database (costs/latest_avg_cost, admins only). No Supabase key here. */
-  COST_PATH: 'costs/latest_avg_cost',
+  /* average cost per unit (USD) — the applied cost published by the AVERAGE COST mode (avgcost/pub, admins only):
+     the higher of the last finished month and the month in progress. The old copy of the Supabase table
+     (costs/latest_avg_cost) is read only when nothing has been published yet. */
+  COST_PATH: 'avgcost/pub',
+  COST_PATH_OLD: 'costs/latest_avg_cost',
+  COST_PAGE: 'avg-cost.html',
+  COST_STALE_MS: 3 * 60 * 60 * 1000,   // published copy older than this: Average Cost is run in the background
   /* platform listings workbook — which products are listed where */
   LST_ID : '1WQQxRWnDicFsuYE_98InYhVFeeEL8FEI5nDircmtmOA',
   LST_COL: 'SOH/内部库存名称',          // column with the Daily SOH item name(s); bundles are "a, b, c"
@@ -832,7 +836,7 @@ function listingTagsHTML(key) {
 /* ------------------------------- access ----------------------------------- */
 /* Sign-in is the shared CALIPOKE account (calipoke-auth.js) — no separate password.
    The mode opens for the roles that have "analyzer" in Roles & access (admin by
-   default). Cost (Supabase) is shown to admins only — for everyone else the cost
+   default). Cost (AVERAGE COST mode) is shown to admins only — for everyone else the cost
    table is never even requested. */
 let USER = '', COST_OK = false;
 function setUser(u) {
@@ -843,17 +847,19 @@ function setUser(u) {
 }
 
 /* ------------------------------- average cost ----------------------------- */
-/* Copy of the Supabase table in the station database (costs/latest_avg_cost = {at, rows}); cached for offline use. */
+/* The table published by the AVERAGE COST mode (avgcost/pub = {at, mk, prog, rows}); cached for offline use. */
 async function loadCosts(force) {
-  const key = 'cost2:' + CFG.SB_TABLE;
+  const key = 'cost3';
   if (!force) { const hit = await IDB.get(key); if (hit && (Date.now() - hit.ts) < CFG.FRESH_MS) return hit.data; }
   try {
-    const r = await fetch((await CPAuth.rest(CFG.COST_PATH)) + '&_=' + Date.now(), {cache: 'no-store', credentials: 'omit'});
-    if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 401 ? ' — admins only' : ''));
-    const j = await r.json();
-    if (!j || !j.rows) throw new Error('the cost table has not been copied to the station database yet');
+    const get = async p => { const r = await fetch((await CPAuth.rest(p)) + '&_=' + Date.now(), {cache: 'no-store', credentials: 'omit'});
+      if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 401 ? ' — admins only' : '')); return r.json(); };
+    let j = null, src = 'avgcost';
+    try { j = await get(CFG.COST_PATH); } catch (e) { j = null; }
+    if (!j || !j.rows) { j = await get(CFG.COST_PATH_OLD); src = 'old'; }
+    if (!j || !j.rows) throw new Error('Average Cost has not published a cost table yet — open AVERAGE COST once');
     const rows = Array.isArray(j.rows) ? j.rows.filter(Boolean) : Object.values(j.rows);
-    const data = {rows, at: Date.now()};
+    const data = {rows, at: Date.now(), src, pubAt: j.at || 0, mk: j.mk || '', prog: j.prog || ''};
     await IDB.set(key, {ts: Date.now(), data});
     return data;
   } catch (e) {
@@ -862,8 +868,28 @@ async function loadCosts(force) {
     throw e;
   }
 }
+/* Admins: when the published copy is old (or missing) run AVERAGE COST in a hidden frame — it reads Daily SOH and the
+   Shipment Tracker again and publishes; then the cost is read once more. Once per page load. */
+let _costKick = false;
+function freshenCosts(d) {
+  if (_costKick || !COST_OK || !d || d.stale) return;
+  if (d.src === 'avgcost' && Date.now() - (d.pubAt || 0) < CFG.COST_STALE_MS) return;
+  _costKick = true;
+  try {
+    const was = d.src === 'avgcost' ? (d.pubAt || 0) : 0;
+    const f = document.createElement('iframe'); f.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden'; f.setAttribute('aria-hidden', 'true');
+    f.src = CFG.COST_PAGE + '?bg=1&_=' + Date.now(); document.body.appendChild(f);
+    let n = 0; const t = setInterval(async () => {
+      n++; let at = 0;
+      try { const r = await fetch((await CPAuth.rest(CFG.COST_PATH + '/at')) + '&_=' + Date.now(), {cache: 'no-store', credentials: 'omit'}); at = r.ok ? (+(await r.json()) || 0) : 0; } catch (e) {}
+      if (at > was) { clearInterval(t); try { f.remove(); } catch (e) {}
+        loadCosts(true).then(x => { indexCosts(x); DATA.costErr = x.stale || ''; refresh(true); }).catch(() => {}); }
+      else if (n >= 24) { clearInterval(t); try { f.remove(); } catch (e) {} }
+    }, 5000);
+  } catch (e) {}
+}
 function indexCosts(d) {
-  DATA.cost.clear(); DATA.costDate.clear(); DATA.costInfo = {n: 0, at: d.at, stale: d.stale || '', date: ''};
+  DATA.cost.clear(); DATA.costDate.clear(); DATA.costInfo = {n: 0, at: d.at, stale: d.stale || '', date: '', src: d.src || '', pubAt: d.pubAt || 0, mk: d.mk || '', prog: d.prog || ''};
   (d.rows || []).forEach(r => {
     const raw = r[CFG.SB_COST], c = Number(raw);
     if (raw === null || raw === '' || raw === undefined || !isFinite(c)) return;
@@ -880,7 +906,7 @@ const money = (n, dp) => n == null || !isFinite(n) ? '—' : '$' + Number(n).toL
 const money0 = n => money(n, Math.abs(n) >= 1000 ? 0 : 2);
 /* table columns shared by every item list */
 const COST_COLS = (unitsKey, cogsLabel) => !COST_OK ? [] : [
-  {k: 'cost', label: 'Avg cost', type: 'num', hint: 'Average cost per unit (Supabase)', render: r => r.cost == null ? '<span class="zero">—</span>' : money(r.cost), csv: r => r.cost == null ? '' : r.cost.toFixed(2)},
+  {k: 'cost', label: 'Avg cost', type: 'num', hint: 'Average cost per unit — from the AVERAGE COST mode (the higher of the last finished month and the month in progress)', render: r => r.cost == null ? '<span class="zero">—</span>' : money(r.cost), csv: r => r.cost == null ? '' : r.cost.toFixed(2)},
   {k: 'cogs', label: cogsLabel || 'COGS', type: 'num', hint: 'Cost of goods sold = units sold × avg cost', render: r => r.cogs == null ? '<span class="zero">—</span>' : money0(r.cogs), csv: r => r.cogs == null ? '' : r.cogs.toFixed(2)}
 ];
 function withCost(rows, unitsKey) {
@@ -2460,7 +2486,7 @@ async function reload(force) {
   } catch (e) {
     $('#bootNote').innerHTML = '<div class="errbox">Inventory sheet: ' + esc(e.message) + '</div>';
   }
-  const costP = !COST_OK ? Promise.resolve() : loadCosts(force).then(d => { indexCosts(d); DATA.costErr = d.stale || ''; })
+  const costP = !COST_OK ? Promise.resolve() : loadCosts(force).then(d => { indexCosts(d); DATA.costErr = d.stale || ''; freshenCosts(d); })
     .catch(e => { DATA.costErr = e.message; });
   const wmP = loadWalmart(force).then(d => { DATA.wm = d; DATA.wmErr = d.stale || ''; })
     .catch(e => { DATA.wmErr = e.message; });

@@ -826,11 +826,11 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
    The Station main page opens this page in the background at those times (?bg=1) so the
    published copy stays fresh even when nobody has Fuggler Inventory open.
    ============================================================ */
-const BUILD='2026-12-02a';
+const BUILD='2026-12-03a';
 const INVENTORY_SHEET_ID='13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw';
 const DSOH_SHEET_ID='1keeoQrnw2jemRXxLq8iEp4UixyqvUdV4QrBFc7Mp5bE';
 const DB_URL='https://calipoke-packstation-default-rtdb.firebaseio.com';
-const PUB_PATH='fuggler/pub', CFG_PATH='fuggler/cfg', COST_PATH='costs/latest_avg_cost', COUNT_PATH='packstation/stockCount';
+const PUB_PATH='fuggler/pub', CFG_PATH='fuggler/cfg', COST_PATH='avgcost/pub', COST_PATH_OLD='costs/latest_avg_cost', COUNT_PATH='packstation/stockCount';
 const BRANDS=/fuggler|squishy/i;
 const SLOTS=[9,15,17];
 const STATION_URL='./index.html';
@@ -912,7 +912,8 @@ async function loadConfirmed(){ const db=CPAuth.db; const [cs,bs]=await Promise.
   for(const L in counts){ if(String(L).toUpperCase()==='STORE') continue; const c=counts[L]||{}; for(const k in c){ const v=c[k]; if(!v||typeof v!=='object'||!v.cv) continue; const nk=clean(v.n||(base[k]&&base[k].n)||k); if(!nk) continue;
       const m=byName.get(nk)||byName.set(nk,{}).get(nk); for(const vk in v.cv){ const q=+v.cv[vk]||0; if(q>0) m[vk]=(m[vk]||0)+q; } } }
   return byName; }
-async function loadCosts(){ const s=await CPAuth.db.ref(COST_PATH).once('value'); const j=s.val(); if(!j||!j.rows) throw new Error('no cost table'); const rows=Array.isArray(j.rows)?j.rows.filter(Boolean):Object.values(j.rows); const m={};
+/* avg cost = the table published by the AVERAGE COST mode; the old cost table only while nothing is published yet */
+async function loadCosts(){ let j=null; try{ j=(await CPAuth.db.ref(COST_PATH).once('value')).val(); }catch(e){ j=null; } if(!j||!j.rows) j=(await CPAuth.db.ref(COST_PATH_OLD).once('value')).val(); if(!j||!j.rows) throw new Error('no cost table'); const rows=Array.isArray(j.rows)?j.rows.filter(Boolean):Object.values(j.rows); const m={};
   rows.forEach(r=>{ const k=norm(r.item_name), c=Number(r.new_avg_cost); if(!k||r.new_avg_cost==null||r.new_avg_cost===''||!isFinite(c)||k in m) return; m[k]=Math.round(c*100)/100; }); return {map:m,at:j.at||Date.now()}; }
 
 /* ---------------- build (signed-in) ---------------- */

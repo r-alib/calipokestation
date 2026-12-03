@@ -824,10 +824,17 @@ details.acx .mono{font-family:'JetBrains Mono',monospace;font-size:12px;color:va
      dearer receipts does not keep the old low cost until the 1st. The chain of months itself
      is not changed by this: every month is still calculated from the real cost of the month before.
 
+   One cost for the whole station
+     After every Update the applied cost of every product is published to  avgcost/pub
+     ({at, by, mk, prog, n, rows:[{item_name, new_avg_cost, effective_date, src}]} — the same row
+     shape as the old cost table). Analyzer, Fuggler Inventory and the CPH Inventory Tracker
+     script read that copy. The Station opens this page in the background at 9:00, 15:00 and
+     17:00 on admin devices, and Analyzer does it when the copy is older than 3 hours.
+
    Sources: Daily SOH (one tab per week), Shipment Tracker (one tab per month, read as a whole
    workbook so a filter somebody left in a tab cannot hide rows), the station catalog (pictures).
    ============================================================ */
-const BUILD='2026-12-03b';
+const BUILD='2026-12-03c';
 const DSOH_SHEET_ID='1keeoQrnw2jemRXxLq8iEp4UixyqvUdV4QrBFc7Mp5bE';
 const TRACKER_SHEET_ID='1yDd4Yvbpc-F3M5ISvQ1ebM5697uVtOIUfH-p-CbrdsI';
 const STORE_PATH='avgcost';                 // {seed:{…}, months:{'2026-07':{at,by,n,json}}}
@@ -857,6 +864,7 @@ let PROG=null;          // the running month, calculated but not saved: {mk,item
 let SOHNOW=null;        // {date,items:{key:{name,qty}}}
 let IMG={};             // akey(name) -> image url
 let LOCAL=false;        // true when the database refused: kept on this device only
+let PUB=null;           // the copy for the other modes: {at,n} | {err}
 let busy=false, stage='', lastErr='', updatedAt=0, WARN=[], MISSING={};
 let Q='', SORT='name', SHOW='all'; const OPEN=new Set();
 
@@ -952,9 +960,19 @@ async function runAll(opts){ opts=opts||{}; if(busy) return; busy=true; lastErr=
     stage='reading the quantities'; paint(); const d=await sohLatest(); SOHNOW={date:d.date,items:{}}; for(const k in d.items){ const e=d.items[k]; if(e.hasE) SOHNOW.items[k]={name:e.name,qty:e.end}; }
     /* receipts whose name is not in Daily SOH at all — a spelling to fix in one of the two sheets */
     MISSING={}; try{ const have=new Set(Object.keys(SOHNOW.items).map(akey)); for(const m of Object.keys(MONTHS).concat(PROG?[cur]:[])){ if(m===SEED.mk) continue; const rc=await receiptsOf(m); const miss=Object.values(rc.items).filter(e=>!have.has(akey(e.name))).map(e=>e.name).sort((a,b)=>a.localeCompare(b)); if(miss.length) MISSING[m]=miss; } }catch(e){}
-    updatedAt=Date.now();
+    updatedAt=Date.now(); await publish(cur);
   }catch(e){ lastErr=e.message||String(e); if(opts.loud) toast('Update failed: '+lastErr,'err',6000); }
   busy=false; stage=''; render(); }
+/* the applied cost of every product, for Analyzer / Fuggler Inventory / the tracker script */
+async function publish(cur){ PUB=null; if(LOCAL){ PUB={err:'the database did not accept this mode yet'}; return; }
+  const lm=latestMk(); if(!lm) return;
+  try{ if(!PROG&&lm<cur){ const was=(await ref('pub/prog').once('value')).val(); if(was===cur){ PUB={err:mkLabel(cur)+' could not be calculated this time — the copy published earlier is kept'}; return; } }   // do not drop back to the old month because of one failed reading
+    const L=MONTHS[lm].items||{}; const seen=new Set(); const rows=[];
+    for(const r of buildRows().sort((a,b)=>a.name.localeCompare(b.name))){ if(r.cost==null||!isFinite(r.cost)) continue; const eff=(r.src==='prog'?PROG.mk:lm)+'-01'; const alt=(L[r.k]&&L[r.k].n)||(PROG&&PROG.items[r.k]&&PROG.items[r.k].n)||'';
+      for(const nm of [r.name,alt]){ const k=norm(nm); if(!k||seen.has(k)) continue; seen.add(k); rows.push({item_name:nm,new_avg_cost:Math.round(r.cost*10000)/10000,effective_date:eff,src:r.src==='prog'?'in progress':'month'}); } }
+    const rec={at:Date.now(),by:(CPAuth.user&&CPAuth.user.name)||'',mk:lm,prog:PROG?PROG.mk:'',n:rows.length,rows};
+    await ref('pub').set(rec); PUB={at:rec.at,n:rows.length};
+  }catch(e){ PUB={err:e.message||String(e)}; } }
 async function loadImages(){ if(Object.keys(IMG).length) return; try{ const v=(await CPAuth.db.ref('packstation/inventory').once('value')).val()||{}; const dflt={};
     for(const k in v){ const it=v[k]; if(!it||!it.name||!it.image) continue; const a=akey(it.name); const d=!norm(it.variation)||norm(it.variation)==='default'; if(!IMG[a]||(d&&!dflt[a])){ IMG[a]=it.image; if(d) dflt[a]=1; } } }catch(e){} }
 
@@ -1000,7 +1018,7 @@ function render(){ paint(); const ban=$('#acBanner'), list=$('#acList'), kp=$('#
     const u=$('#acUp'); if(u) u.onclick=()=>$('#acFile').click(); return; }
   $('#acTools').classList.remove('hide'); const lm=latestMk(); const rows=buildRows();
   const inStock=rows.filter(r=>r.qty>0); const value=inStock.reduce((a,r)=>a+(r.total||0),0); const noCost=inStock.filter(r=>r.cost==null); const prg=rows.filter(r=>r.src==='prog'); const prgStock=prg.filter(r=>r.qty>0); const prgAdd=prgStock.reduce((a,r)=>a+(r.base!=null?r.qty*(r.cost-r.base):r.total),0);
-  b='<div class="acban info">Avg cost shown: '+(PROG?'the <b>higher</b> of <b>'+esc(mkLabel(lm))+'</b> and <b>'+esc(mkLabel(PROG.mk))+' (in progress)</b>':'<b>'+esc(mkLabel(lm))+'</b>')+(MONTHS[lm].at?' · calculated '+esc(fmtWhen(MONTHS[lm].at)):'')+'. '+(PROG?'The in-progress cost is applied to <b>'+prg.length+'</b> product'+(prg.length===1?'':'s')+'.':'')+(SOHNOW?' Quantities: Daily SOH · '+esc(SOHNOW.date)+'.':'')+'</div>'+b; ban.innerHTML=b;
+  b='<div class="acban info">Avg cost shown: '+(PROG?'the <b>higher</b> of <b>'+esc(mkLabel(lm))+'</b> and <b>'+esc(mkLabel(PROG.mk))+' (in progress)</b>':'<b>'+esc(mkLabel(lm))+'</b>')+(MONTHS[lm].at?' · calculated '+esc(fmtWhen(MONTHS[lm].at)):'')+'. '+(PROG?'The in-progress cost is applied to <b>'+prg.length+'</b> product'+(prg.length===1?'':'s')+'.':'')+(SOHNOW?' Quantities: Daily SOH · '+esc(SOHNOW.date)+'.':'')+'</div>'+(PUB?(PUB.err?'<div class="acban warn">⚠ Not published for the other modes: '+esc(PUB.err)+'.</div>':'<div class="acban info">Used by Analyzer, Fuggler Inventory and the CPH Inventory Tracker · published '+esc(fmtWhen(PUB.at))+' · '+fmtN(PUB.n)+' products with a cost.</div>'):'')+b; ban.innerHTML=b;
   kp.innerHTML='<div class="ackpi"><div class="n">'+money(value)+'</div><div class="l">total avg cost of the stock</div></div><div class="ackpi"><div class="n">'+fmtN(inStock.reduce((a,r)=>a+r.qty,0))+'</div><div class="l">units in Daily SOH</div></div><div class="ackpi"><div class="n">'+fmtN(inStock.length)+'</div><div class="l">products in stock</div></div><div class="ackpi"><div class="n"'+(noCost.length?' style="color:var(--warn)"':'')+'>'+fmtN(noCost.length)+'</div><div class="l">in stock without a cost</div></div>'+(PROG?'<div class="ackpi"><div class="n">'+fmtN(prgStock.length)+'</div><div class="l">in stock with the in-progress cost · +'+money(prgAdd)+' to the total</div></div>':'');
   const q=norm(Q); let view=rows.filter(r=>(!q||norm(r.name).includes(q))&&(SHOW==='all'||(SHOW==='stock'&&r.qty>0)||(SHOW==='nocost'&&r.qty>0&&r.cost==null)||(SHOW==='moved'&&Math.abs(r.chg)>0.005)||(SHOW==='prog'&&r.src==='prog')));
   const by={name:(a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'}),total:(a,b)=>(b.total||0)-(a.total||0),cost:(a,b)=>(b.cost||0)-(a.cost||0),qty:(a,b)=>b.qty-a.qty,chg:(a,b)=>Math.abs(b.chg)-Math.abs(a.chg)}; view.sort(by[SORT]||by.name);

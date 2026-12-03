@@ -1129,7 +1129,7 @@ const EXTERNAL_MODES = { avgcost:'avg-cost.html', fuggler:'fuggler-inventory.htm
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-12-03b · new admin mode AVERAGE COST · Live Stream reports are named ls_pack_report_… and go to Drive too';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-03c · one avg cost everywhere: AVERAGE COST is refreshed in the background (admins) at 9:00, 15:00, 17:00';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -4607,7 +4607,10 @@ function alog(action,d){ try{ if(window.CPAuth) CPAuth.log(action,d); }catch(e){
 const FUG_SLOTS=[9,15,17];
 function fugLastSlot(){ const now=new Date(); for(let back=0;back<2;back++) for(const h of FUG_SLOTS.slice().reverse()){ const t=new Date(now); t.setDate(t.getDate()-back); t.setHours(h,0,0,0); if(t<=now) return t.getTime(); } return 0; }
 function fugBackground(){ try{ if(!window.CPAuth||!CPAuth.user||!((CPAuth.ACCESS.station||{}).fuggler)||!CPAuth.can('fuggler','station')) return; const slot=fugLastSlot(); if(+(localStorage.getItem('fug.bg.slot')||0)>=slot) return; localStorage.setItem('fug.bg.slot',String(slot));
-    const f=document.createElement('iframe'); f.style.cssText='position:absolute;width:0;height:0;border:0;visibility:hidden'; f.setAttribute('aria-hidden','true'); f.src='fuggler-inventory.html?bg=1&_='+Date.now(); document.body.appendChild(f); setTimeout(()=>{ try{ f.remove(); }catch(e){} },90000); }catch(e){} }
+    const bg=(src,ms)=>{ const f=document.createElement('iframe'); f.style.cssText='position:absolute;width:0;height:0;border:0;visibility:hidden'; f.setAttribute('aria-hidden','true'); f.src=src+'?bg=1&_='+Date.now(); document.body.appendChild(f); setTimeout(()=>{ try{ f.remove(); }catch(e){} },ms); };
+    /* admins: AVERAGE COST first — it publishes the cost that Fuggler Inventory, Analyzer and the tracker script use — then Fuggler a minute later */
+    const adm=!!CPAuth.isAdmin; if(adm) bg('avg-cost.html',120000);
+    setTimeout(()=>{ try{ bg('fuggler-inventory.html',90000); }catch(e){} }, adm?60000:0); }catch(e){} }
 function enterWith(u){
   MY_NAME=u.name; IS_ADMIN=(u.role==='admin');
   setTimeout(fugBackground,20000); setInterval(fugBackground,5*60000);
