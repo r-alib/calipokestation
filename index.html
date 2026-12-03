@@ -1110,7 +1110,7 @@ const INVENTORY_SHEET_URL = 'https://docs.google.com/spreadsheets/d/13vYpuca93GK
 /* >>> EXTERNAL MODES — modes that live in their own file and open in a new tab.
        Drop the real module in place of the stub, keep the file next to index.html,
        and keep the file name here in sync. <<< */
-const EXTERNAL_MODES = {
+const EXTERNAL_MODES = { fuggler:'fuggler-inventory.html',
   labels:    'barcode-labels.html',
   inventory: 'inventory.html',
   stockup:   'stock-up-report.html',
@@ -1129,7 +1129,7 @@ const EXTERNAL_MODES = {
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-12-02a · admins switch between Pick & Pack and Live Stream Pick & Pack with one button · Shift report: not-packed total per product, Top / Bottom buttons';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-02b · new mode FUGGLER INVENTORY (own page, guests with a password) · admins switch between Pick & Pack and Live Stream · Shift report: not-packed total, Top / Bottom';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -2821,6 +2821,7 @@ function lsAllowed(){ return !window.CPAuth||!CPAuth.user||((CPAuth.ACCESS.stati
    ============================================================ */
 const MODES=[
   {icon:'📖', name:'PRODUCT GUIDEBOOK', desc:'Look up any product — photo, location, stock', go:()=>enterGuide('menu'), feat:'guidebook'},
+  {icon:'🧸', name:'FUGGLER INVENTORY', desc:'Fuggler & Squishy — quantity, confirmed variations, avg cost, coming soon', ext:'fuggler', ready:true, feat:'fuggler'},
   {icon:'📦', name:'PICK &amp; PACK',   desc:'Pick and pack customer orders', bar:true, go:goPlatforms, feat:'pickpack'},
   {icon:'🎬', name:'LIVE STREAM PICK &amp; PACK', desc:'Pack live-stream orders · stock comes off the Stockroom', go:()=>{ location.href=location.pathname+'?mode=ls'; }, feat:'pickpack'},
   {icon:'🚚', name:'NEW SHIPMENT',      desc:'Receive and count new stock', go:enterReceiving, feat:'shipment'},
@@ -4597,8 +4598,15 @@ function applyRole(){
 }
 function alog(action,d){ try{ if(window.CPAuth) CPAuth.log(action,d); }catch(e){} }
 /* ---- sign-in through CALIPOKE ADMIN (roles decide which modes are shown) ---- */
+/* FUGGLER INVENTORY keeps a copy of its list for guests. This page is open all day somewhere, so at 9:00, 15:00
+   and 17:00 it opens Fuggler Inventory in the background for a minute — that page builds and publishes the copy. */
+const FUG_SLOTS=[9,15,17];
+function fugLastSlot(){ const now=new Date(); for(let back=0;back<2;back++) for(const h of FUG_SLOTS.slice().reverse()){ const t=new Date(now); t.setDate(t.getDate()-back); t.setHours(h,0,0,0); if(t<=now) return t.getTime(); } return 0; }
+function fugBackground(){ try{ if(!window.CPAuth||!CPAuth.user||!((CPAuth.ACCESS.station||{}).fuggler)||!CPAuth.can('fuggler','station')) return; const slot=fugLastSlot(); if(+(localStorage.getItem('fug.bg.slot')||0)>=slot) return; localStorage.setItem('fug.bg.slot',String(slot));
+    const f=document.createElement('iframe'); f.style.cssText='position:absolute;width:0;height:0;border:0;visibility:hidden'; f.setAttribute('aria-hidden','true'); f.src='fuggler-inventory.html?bg=1&_='+Date.now(); document.body.appendChild(f); setTimeout(()=>{ try{ f.remove(); }catch(e){} },90000); }catch(e){} }
 function enterWith(u){
   MY_NAME=u.name; IS_ADMIN=(u.role==='admin');
+  setTimeout(fugBackground,20000); setInterval(fugBackground,5*60000);
   SID=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random());
   $('#meName').textContent=MY_NAME+' · '+u.roleLabel;
   $('#appHeader').classList.remove('hide'); $('#appMain').classList.remove('hide');
