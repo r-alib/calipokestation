@@ -1129,7 +1129,7 @@ const EXTERNAL_MODES = { fuggler:'fuggler-inventory.html',
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-12-02b · new mode FUGGLER INVENTORY (own page, guests with a password) · admins switch between Pick & Pack and Live Stream · Shift report: not-packed total, Top / Bottom';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-03a · Live Stream reports are named ls_pack_report_… and go to Drive too · FUGGLER INVENTORY mode';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -4173,7 +4173,10 @@ function reportRowsFor(ids){
    (CSV text) + packstation/reportIndex/{shift} (name, month, file, updatedAt).
    The Apps Script "Pack reports → Drive" copies every changed report into
    <Drive folder>/<Month YYYY>/pack_report_<shift>.csv every 15 minutes, overwriting it.
+   Live Stream Pick & Pack keeps its own copies in packstation/livestream/reportFiles + reportIndex;
+   the same script puts them next to the others as ls_pack_report_<shift>.csv.
    ============================================================ */
+const RPT_PREFIX=(LS_MODE?'ls_':'')+'pack_report_';   /* Live Stream reports are named ls_pack_report_… so they are never mixed up with the warehouse ones */
 let _pubT=null; const _pubLast={};
 function strHash(t){ let h=5381; for(let i=0;i<t.length;i++) h=((h<<5)+h+t.charCodeAt(i))|0; return (h>>>0).toString(36)+'_'+t.length; }
 function reportMonthOf(name, ts){ const m=/(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/.exec(String(name||'')); let d; if(m){ let y=+m[3]; if(y<100) y+=2000; d=new Date(y,+m[1]-1,+m[2]); } if(!d||isNaN(d)) d=new Date(ts||Date.now()); return d.toLocaleString('en-US',{month:'long'})+' '+d.getFullYear(); }
@@ -4190,7 +4193,7 @@ window.addEventListener('pagehide',flushReportPublish);
 async function publishReport(id, orders){ if(!root||!id) return false; const name=shiftName(id);
   const list=orders||currentOrderList().map(o=>Object.assign({},o,{shiftDate:S.date||name})); if(!list.length) return false;
   const rows=ordersToCSVRows(list,name); const csv=rowsToCSV(rows); const h=strHash(csv); if(_pubLast[id]===h) return false;
-  const meta=SHIFTS[id]||{}; const idx={name, month:reportMonthOf(name, meta.createdAt), file:'pack_report_'+safeFile(name)+'.csv', rows:rows.length-1, hash:h, updatedAt:Date.now(), by:MY_NAME||''};
+  const meta=SHIFTS[id]||{}; const idx={name, month:reportMonthOf(name, meta.createdAt), file:RPT_PREFIX+safeFile(name)+'.csv', rows:rows.length-1, hash:h, updatedAt:Date.now(), by:MY_NAME||''};
   await pk.update({['reportFiles/'+id]:{csv}, ['reportIndex/'+id]:idx}); _pubLast[id]=h; return true; }
 async function publishSelectedReports(){ const ids=RPT.sel.length?RPT.sel:(CUR_SHIFT?[CUR_SHIFT]:[]); if(!ids.length){ toast('Pick a shift first','warn'); return; } let n=0;
   for(const id of ids){ try{ const orders=id===CUR_SHIFT?null:(await shiftOrders(id)).map(o=>Object.assign({},o,{shiftDate:o.shiftDate||shiftName(id)})); delete _pubLast[id]; if(await publishReport(id,orders)) n++; }catch(e){ console.warn(e); } }
@@ -4199,13 +4202,13 @@ function safeFile(s){ return String(s||'').replace(/[\\/:*?"<>|]+/g,'-').replace
 function exportCSV(){
   const ids=RPT.sel.length?RPT.sel:(CUR_SHIFT?[CUR_SHIFT]:[]);
   const nm = ids.length>1 ? 'combined' : safeFile(shiftName(ids[0])||S.date||TODAY);
-  downloadCSV(reportRowsFor(ids), 'pack_report_'+nm+'.csv');
+  downloadCSV(reportRowsFor(ids), RPT_PREFIX+nm+'.csv');
   toast('Report exported','ok',2000);
 }
 function exportCSVPerShift(){
   const ids=RPT.sel.slice();
   if(ids.length<2){ exportCSV(); return; }
-  ids.forEach((id,i)=>setTimeout(()=>downloadCSV(reportRowsFor([id]), 'pack_report_'+safeFile(shiftName(id))+'.csv'), i*450));
+  ids.forEach((id,i)=>setTimeout(()=>downloadCSV(reportRowsFor([id]), RPT_PREFIX+safeFile(shiftName(id))+'.csv'), i*450));
   toast(ids.length+' files exported','ok',2600);
 }
 function downloadXLSX(sheets, filename){
@@ -4220,7 +4223,7 @@ function exportReportXLSX(){
   const sheets = ids.length>1
     ? ids.map(id=>({name:shiftName(id).replace(/\//g,'-'), rows:reportRowsFor([id])}))
     : [{name:'Report', rows:reportRowsFor(ids)}];
-  downloadXLSX(sheets, 'pack_report_'+(ids.length>1?'combined':safeFile(shiftName(ids[0])||TODAY))+'.xlsx');
+  downloadXLSX(sheets, RPT_PREFIX+(ids.length>1?'combined':safeFile(shiftName(ids[0])||TODAY))+'.xlsx');
   toast('Excel exported','ok',2000);
 }
 
