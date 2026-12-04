@@ -744,6 +744,7 @@ tr.open .acchev{transform:rotate(90deg)}
 .achist tr.prog td{color:var(--muted,#8b96ab);font-style:italic}
 .achist .up{color:#ff9f6b}.achist .down{color:var(--ok,#4fd18b)}
 .acflag{font-size:11px;color:var(--warn,#f5c451)}
+.accpy{cursor:copy;border-bottom:1px dashed transparent} .accpy:hover{border-bottom-color:var(--muted,#8b96ab)}
 .acused{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:10.5px;font-style:normal;font-weight:700;background:rgba(245,196,81,.16);color:var(--warn,#f5c451)}
 .acnocost{color:var(--muted,#8b96ab)}
 .aclight{position:fixed;inset:0;z-index:9000;background:rgba(5,8,13,.9);display:grid;place-items:center;cursor:zoom-out;padding:20px}
@@ -782,7 +783,7 @@ details.acx .mono{font-family:'JetBrains Mono',monospace;font-size:12px;color:va
     <div id="acBanner"></div>
     <div class="ackpis" id="acKpis"></div>
     <div class="card" id="acTools">
-      <div class="srcrow"><input id="acQ" class="tinput" autocomplete="off" spellcheck="false" placeholder="Search a product by name…" style="min-width:240px">
+      <div class="srcrow"><input id="acQ" class="tinput" autocomplete="off" spellcheck="false" placeholder="Search by name or barcode…" style="min-width:240px">
         <select id="acSort" class="acsel"><option value="name">Sort: name A → Z</option><option value="total">Sort: total cost · high first</option><option value="cost">Sort: avg cost · high first</option><option value="qty">Sort: quantity · high first</option><option value="chg">Sort: last change of cost · biggest first</option></select>
         <select id="acShow" class="acsel"><option value="all">Show: all products</option><option value="stock">Show: in stock now</option><option value="nocost">Show: in stock, no cost</option><option value="prog">Show: in-progress cost applied</option><option value="moved">Show: cost changed</option></select>
         <button class="btn ghost" id="acCsv" title="Download the list with the cost of every month">⬇ CSV</button></div>
@@ -834,7 +835,7 @@ details.acx .mono{font-family:'JetBrains Mono',monospace;font-size:12px;color:va
    Sources: Daily SOH (one tab per week), Shipment Tracker (one tab per month, read as a whole
    workbook so a filter somebody left in a tab cannot hide rows), the station catalog (pictures).
    ============================================================ */
-const BUILD='2026-12-03c';
+const BUILD='2026-12-04a';
 const DSOH_SHEET_ID='1keeoQrnw2jemRXxLq8iEp4UixyqvUdV4QrBFc7Mp5bE';
 const TRACKER_SHEET_ID='1yDd4Yvbpc-F3M5ISvQ1ebM5697uVtOIUfH-p-CbrdsI';
 const STORE_PATH='avgcost';                 // {seed:{…}, months:{'2026-07':{at,by,n,json}}}
@@ -863,6 +864,7 @@ let SEED=null;          // {mk,at,by,file}
 let PROG=null;          // the running month, calculated but not saved: {mk,items}
 let SOHNOW=null;        // {date,items:{key:{name,qty}}}
 let IMG={};             // akey(name) -> image url
+let BCS={};             // akey(name) -> [barcodes of the product, every variation]
 let LOCAL=false;        // true when the database refused: kept on this device only
 let PUB=null;           // the copy for the other modes: {at,n} | {err}
 let busy=false, stage='', lastErr='', updatedAt=0, WARN=[], MISSING={};
@@ -973,8 +975,11 @@ async function publish(cur){ PUB=null; if(LOCAL){ PUB={err:'the database did not
     const rec={at:Date.now(),by:(CPAuth.user&&CPAuth.user.name)||'',mk:lm,prog:PROG?PROG.mk:'',n:rows.length,rows};
     await ref('pub').set(rec); PUB={at:rec.at,n:rows.length};
   }catch(e){ PUB={err:e.message||String(e)}; } }
-async function loadImages(){ if(Object.keys(IMG).length) return; try{ const v=(await CPAuth.db.ref('packstation/inventory').once('value')).val()||{}; const dflt={};
-    for(const k in v){ const it=v[k]; if(!it||!it.name||!it.image) continue; const a=akey(it.name); const d=!norm(it.variation)||norm(it.variation)==='default'; if(!IMG[a]||(d&&!dflt[a])){ IMG[a]=it.image; if(d) dflt[a]=1; } } }catch(e){} }
+/* which barcodes of a product answer the search: the whole code always, a part of it from 4 characters */
+function bcHit(name,q){ if(!q) return []; const l=BCS[akey(name)]||[]; const qq=q.replace(/\s+/g,''); return l.filter(b=>b===qq||(qq.length>=4&&b.indexOf(qq)>=0)); }
+async function copyName(t){ let ok=false; try{ await navigator.clipboard.writeText(t); ok=true; }catch(e){ try{ const a=document.createElement('textarea'); a.value=t; a.style.cssText='position:fixed;opacity:0'; document.body.appendChild(a); a.select(); ok=document.execCommand('copy'); a.remove(); }catch(x){} } toast(ok?'Copied: '+t:'Could not copy — select the name by hand',ok?'ok':'warn',1500); }
+async function loadImages(){ if(Object.keys(IMG).length||Object.keys(BCS).length) return; try{ const v=(await CPAuth.db.ref('packstation/inventory').once('value')).val()||{}; const dflt={};
+    for(const k in v){ const it=v[k]; if(!it||!it.name) continue; const a=akey(it.name); String(it.barcode==null?'':it.barcode).split(/[,;\n]+/).map(x=>norm(x)).filter(Boolean).forEach(b=>{ const l=BCS[a]||(BCS[a]=[]); if(l.indexOf(b)<0) l.push(b); }); if(!it.image) continue; const d=!norm(it.variation)||norm(it.variation)==='default'; if(!IMG[a]||(d&&!dflt[a])){ IMG[a]=it.image; if(d) dflt[a]=1; } } }catch(e){} }
 
 /* ---------------- the starting workbook ---------------- */
 async function readSeedFile(file){ const wb=XLSX.read(await file.arrayBuffer(),{type:'array'}); const sn=wb.SheetNames.find(n=>norm(n)==='sheet1')||wb.SheetNames[0];
@@ -1020,12 +1025,12 @@ function render(){ paint(); const ban=$('#acBanner'), list=$('#acList'), kp=$('#
   const inStock=rows.filter(r=>r.qty>0); const value=inStock.reduce((a,r)=>a+(r.total||0),0); const noCost=inStock.filter(r=>r.cost==null); const prg=rows.filter(r=>r.src==='prog'); const prgStock=prg.filter(r=>r.qty>0); const prgAdd=prgStock.reduce((a,r)=>a+(r.base!=null?r.qty*(r.cost-r.base):r.total),0);
   b='<div class="acban info">Avg cost shown: '+(PROG?'the <b>higher</b> of <b>'+esc(mkLabel(lm))+'</b> and <b>'+esc(mkLabel(PROG.mk))+' (in progress)</b>':'<b>'+esc(mkLabel(lm))+'</b>')+(MONTHS[lm].at?' · calculated '+esc(fmtWhen(MONTHS[lm].at)):'')+'. '+(PROG?'The in-progress cost is applied to <b>'+prg.length+'</b> product'+(prg.length===1?'':'s')+'.':'')+(SOHNOW?' Quantities: Daily SOH · '+esc(SOHNOW.date)+'.':'')+'</div>'+(PUB?(PUB.err?'<div class="acban warn">⚠ Not published for the other modes: '+esc(PUB.err)+'.</div>':'<div class="acban info">Used by Analyzer, Fuggler Inventory and the CPH Inventory Tracker · published '+esc(fmtWhen(PUB.at))+' · '+fmtN(PUB.n)+' products with a cost.</div>'):'')+b; ban.innerHTML=b;
   kp.innerHTML='<div class="ackpi"><div class="n">'+money(value)+'</div><div class="l">total avg cost of the stock</div></div><div class="ackpi"><div class="n">'+fmtN(inStock.reduce((a,r)=>a+r.qty,0))+'</div><div class="l">units in Daily SOH</div></div><div class="ackpi"><div class="n">'+fmtN(inStock.length)+'</div><div class="l">products in stock</div></div><div class="ackpi"><div class="n"'+(noCost.length?' style="color:var(--warn)"':'')+'>'+fmtN(noCost.length)+'</div><div class="l">in stock without a cost</div></div>'+(PROG?'<div class="ackpi"><div class="n">'+fmtN(prgStock.length)+'</div><div class="l">in stock with the in-progress cost · +'+money(prgAdd)+' to the total</div></div>':'');
-  const q=norm(Q); let view=rows.filter(r=>(!q||norm(r.name).includes(q))&&(SHOW==='all'||(SHOW==='stock'&&r.qty>0)||(SHOW==='nocost'&&r.qty>0&&r.cost==null)||(SHOW==='moved'&&Math.abs(r.chg)>0.005)||(SHOW==='prog'&&r.src==='prog')));
+  const q=norm(Q); rows.forEach(r=>{ r.bch=q&&!norm(r.name).includes(q)?bcHit(r.name,q):[]; }); let view=rows.filter(r=>(!q||norm(r.name).includes(q)||r.bch.length)&&(SHOW==='all'||(SHOW==='stock'&&r.qty>0)||(SHOW==='nocost'&&r.qty>0&&r.cost==null)||(SHOW==='moved'&&Math.abs(r.chg)>0.005)||(SHOW==='prog'&&r.src==='prog')));
   const by={name:(a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'}),total:(a,b)=>(b.total||0)-(a.total||0),cost:(a,b)=>(b.cost||0)-(a.cost||0),qty:(a,b)=>b.qty-a.qty,chg:(a,b)=>Math.abs(b.chg)-Math.abs(a.chg)}; view.sort(by[SORT]||by.name);
   const cap=500; const shown=(q||SHOW!=='all')?view:view.slice(0,cap);
   let h='<table class="actbl"><thead><tr><th style="width:54px"></th><th>Product</th><th class="num">Qty · Daily SOH</th><th class="num">Avg cost</th><th class="num">Total avg cost</th><th style="width:28px"></th></tr></thead><tbody>';
   for(const r of shown){ const op=OPEN.has(r.k);
-    h+='<tr class="acrow'+(op?' open':'')+'" data-k="'+esc(r.k)+'"><td><img class="acthumb" data-img="'+esc(r.img)+'" data-cap="'+esc(r.name)+'" src="'+esc(r.img||PLACEHOLDER)+'" loading="lazy" onerror="this.onerror=null;this.src=\''+PLACEHOLDER+'\'" alt=""></td><td><div class="acname">'+esc(r.name)+'</div>'+(r.src==='prog'?'<div class="acflag">'+esc(mkLabel(PROG.mk))+' in progress applied · '+(r.base!=null?esc(mkLabel(lm))+' was '+money(r.base):'new this month, no earlier cost')+'</div>':'')+(r.src==='prog'&&r.inSoh?'':(!r.inSoh?'<div class="acflag" style="color:var(--muted)">not in Daily SOH now</div>':''))+'</td><td class="num">'+fmtN(r.qty)+'</td><td class="num'+(r.cost==null?' acnocost':'')+'">'+money(r.cost)+(Math.abs(r.chg)>0.005?'<div class="acflag" style="color:'+(r.chg>0?'#ff9f6b':'var(--ok)')+'">'+(r.chg>0?'▲ ':'▼ ')+money(Math.abs(r.chg))+'</div>':'')+'</td><td class="num"><b>'+money(r.total)+'</b></td><td><span class="acchev">›</span></td></tr>';
+    h+='<tr class="acrow'+(op?' open':'')+'" data-k="'+esc(r.k)+'"><td><img class="acthumb" data-img="'+esc(r.img)+'" data-cap="'+esc(r.name)+'" src="'+esc(r.img||PLACEHOLDER)+'" loading="lazy" onerror="this.onerror=null;this.src=\''+PLACEHOLDER+'\'" alt=""></td><td><div class="acname"><span class="accpy" data-copy="'+esc(r.name)+'" title="Click to copy the name">'+esc(r.name)+'</span></div>'+(r.bch&&r.bch.length?'<div class="acflag" style="color:var(--muted)">⌗ '+esc(r.bch.join(' · '))+'</div>':'')+(r.src==='prog'?'<div class="acflag">'+esc(mkLabel(PROG.mk))+' in progress applied · '+(r.base!=null?esc(mkLabel(lm))+' was '+money(r.base):'new this month, no earlier cost')+'</div>':'')+(r.src==='prog'&&r.inSoh?'':(!r.inSoh?'<div class="acflag" style="color:var(--muted)">not in Daily SOH now</div>':''))+'</td><td class="num">'+fmtN(r.qty)+'</td><td class="num'+(r.cost==null?' acnocost':'')+'">'+money(r.cost)+(Math.abs(r.chg)>0.005?'<div class="acflag" style="color:'+(r.chg>0?'#ff9f6b':'var(--ok)')+'">'+(r.chg>0?'▲ ':'▼ ')+money(Math.abs(r.chg))+'</div>':'')+'</td><td class="num"><b>'+money(r.total)+'</b></td><td><span class="acchev">›</span></td></tr>';
     if(op) h+='<tr class="achist"><td colspan="6">'+histHTML(r.k)+'</td></tr>'; }
   h+='</tbody></table>'; if(!view.length) h='<div class="empty">Nothing matches.</div>'; else if(shown.length<view.length) h+='<p class="sub" style="font-size:12.5px;margin-top:8px">Showing the first '+shown.length+' of '+view.length+' — type in the search to narrow the list.</p>';
   list.innerHTML=h;
@@ -1063,9 +1068,10 @@ function start(){ if(!CPAuth.isAdmin){ CPAuth.denied('#screen-avg','Average Cost
   $('#meName').textContent=(CPAuth.user&&CPAuth.user.name)||'';
   $('#acBack').onclick=()=>{ location.href=STATION_URL; }; $('#acRefresh').onclick=()=>{ for(const k in _tabCache) delete _tabCache[k]; _trk=null; runAll({loud:true}); };
   $('#acSetup').onclick=openSetup; $('#acCsv').onclick=exportCSV;
-  $('#acQ').addEventListener('input',e=>{ Q=e.target.value; render(); }); $('#acSort').onchange=e=>{ SORT=e.target.value; render(); }; $('#acShow').onchange=e=>{ SHOW=e.target.value; render(); };
+  $('#acQ').addEventListener('input',e=>{ Q=e.target.value; render(); }); $('#acQ').addEventListener('keydown',e=>{ if(e.key==='Enter') e.target.select(); });   // a scanner ends with Enter: the next scan replaces the code $('#acSort').onchange=e=>{ SORT=e.target.value; render(); }; $('#acShow').onchange=e=>{ SHOW=e.target.value; render(); };
   $('#acFile').addEventListener('change',e=>{ const f=e.target.files[0]; e.target.value=''; onSeedFile(f); });
   $('#acList').addEventListener('click',e=>{ const im=e.target.closest('.acthumb'); if(im){ e.stopPropagation(); if(im.dataset.img){ $('#acLightImg').src=im.dataset.img; $('#acLightCap').textContent=im.dataset.cap||''; $('#acLight').classList.remove('hide'); } return; }
+    const cp=e.target.closest('[data-copy]'); if(cp){ e.stopPropagation(); copyName(cp.dataset.copy); return; }
     const tr=e.target.closest('tr.acrow'); if(!tr) return; const k=tr.dataset.k; if(OPEN.has(k)) OPEN.delete(k); else OPEN.add(k); const y=window.scrollY; render(); window.scrollTo(0,y); });
   $('#acLight').onclick=()=>$('#acLight').classList.add('hide'); $('#acModal').addEventListener('click',e=>{ if(e.target.id==='acModal') closeModal(); });
   document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ $('#acLight').classList.add('hide'); closeModal(); } });
