@@ -730,6 +730,7 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
 <header class="hide" id="appHeader">
   <div class="brand"><img class="brandlogo hide" id="logoHeader" alt="logo"><span class="dot" id="dotHeader"></span><div>CALIPOKE STATION<small id="meName">—</small></div></div>
   <div class="spacer"></div>
+  <button class="pill click hide" id="hdrInv" title="Read the company inventory sheet again — for the packing shifts and for New Shipment (Inventory + Pending tabs)">🔄 <b>Update inventory</b></button>
   <button class="pill click hide" id="hdrDash" title="Live dashboards — Packing and Live Stream packing. Swipe left / right to switch">📺 <b>Dashboard</b></button>
   <button class="pill online" id="onlinePill" title="Who's online">🟢 <b id="onlineCount">0</b> online</button>
   <button class="pill click" id="shiftPill" title="Switch shift">🗓 <b id="shiftDate">—</b><span class="caret">▾</span></button>
@@ -1129,7 +1130,7 @@ const EXTERNAL_MODES = { avgcost:'avg-cost.html', fuggler:'fuggler-inventory.htm
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-12-03c · one avg cost everywhere: AVERAGE COST is refreshed in the background (admins) at 9:00, 15:00, 17:00';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-04a · Update inventory button in the header (admins): one click refreshes the shifts and the New Shipment catalog';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -2600,6 +2601,7 @@ async function loadInventory(buf, sourceMeta){
   await root.update(updates);
   gstatus('inv','✓ Inventory synced from table: '+synced+' items'+(removed?', '+removed+' removed':'')+' (stock taken directly from the sheet).','ok');
   toast('Inventory synced from table','ok',2400);
+  return synced;
 }
 
 function lineKey(it){ return norm(it.name)+'||'+norm(it.variation||''); }
@@ -4597,6 +4599,7 @@ function applyRole(){
   const aa=$('#adminActions'); if(aa) aa.classList.toggle('hide', !a);
   $('#meName').textContent = MY_NAME + (window.CPAuth&&CPAuth.user?' · '+CPAuth.user.roleLabel:(a?' · admin':''));
   applyScanOnly();
+  { const hi=$('#hdrInv'); if(hi) hi.classList.toggle('hide',!a); }
   { const hb=$('#hdrDash'); if(hb){ let ok=a; try{ ok=ok||!window.CPAuth||!CPAuth.user||CPAuth.isAdmin||CPAuth.can('pickpack','station'); }catch(e){} hb.classList.toggle('hide',!ok); } }
   if(curScreen==='menu') renderMenu();
 }
@@ -4705,11 +4708,25 @@ async function doPullOrders(){
   if(buf) await syncShiftOrders(buf, shiftFileName(CUR_SHIFT) || 'its Google Sheet');
   else toast('Could not read the workbook of “'+nm+'”','err',4000);
 }
+/* One reading of the company inventory workbook refreshes both users of it: the catalog of the packing shifts
+   (Pick & Pack, Live Stream Pick & Pack, Guidebook) and the New Shipment catalog (Inventory + Pending tabs).
+   Used by every "Update inventory" button — the header one, the menu one and the Pick & Pack one. */
+let _invBusy=false;
 async function doUpdateInventory(){
-  toast('Reading the company inventory sheet…','info',2000);
-  const buf=await fetchSheet(_invSource||INVENTORY_SHEET_URL,false,'inv');
-  if(buf) await loadInventory(buf,{type:'gsheet',input:_invSource||INVENTORY_SHEET_URL});
-  else toast('Could not read the inventory sheet','err',3600);
+  if(_invBusy) return; _invBusy=true; const hb=$('#hdrInv'); if(hb) hb.disabled=true;
+  try{
+    toast('Reading the company inventory sheet…','info',2000);
+    const src=_invSource||INVENTORY_SHEET_URL;
+    const buf=await fetchSheet(src,false,'inv');
+    if(!buf){ toast('Could not read the inventory sheet','err',3600); return; }
+    let n=null, rcOk=false, err='';
+    try{ n=await loadInventory(buf,{type:'gsheet',input:src}); }catch(e){ err='shifts: '+(e&&e.message||e); }
+    try{ const before=RCCAT.at; await rcLoadCatalogFromBuf(buf,src); rcOk=RCCAT.at!==before; }catch(e){ err+=(err?' · ':'')+'New Shipment: '+(e&&e.message||e); }
+    const parts=[]; if(n!=null) parts.push('shifts '+n+' items'); if(rcOk) parts.push('New Shipment '+RCCAT.main.length+' inventory + '+RCCAT.pending.length+' pending');
+    if(n!=null&&rcOk) toast('Inventory updated · '+parts.join(' · '),'ok',4200);
+    else toast('Inventory updated only partly'+(parts.length?' · '+parts.join(' · '):'')+(err?' · '+err:(n==null?' · the shifts were not updated':' · New Shipment was not updated')),'warn',7000);
+    alog('inventory_update',{text:'Updated the inventory'+(parts.length?' ('+parts.join(', ')+')':'')});
+  } finally { _invBusy=false; if(hb) hb.disabled=false; }
 }
 function doWipeShift(){
   if(!CUR_SHIFT){ toast('No shift is open','warn'); return; }
@@ -4836,6 +4853,7 @@ function dashRender(){
 }
 $('#dashBtn').onclick=()=>openDash(dashOwn());
 $('#hdrDash').onclick=()=>{ if(curScreen==='dash'){ dashGo(1); return; } openDash(); };
+$('#hdrInv').onclick=()=>doUpdateInventory();
 $('#dsPrev').onclick=()=>dashGo(-1); $('#dsNext').onclick=()=>dashGo(1);
 $('#dsBack').onclick=()=>{ (DASH.from==='menu' && !LS_MODE) ? goMenu() : goPlatforms(); };
 $('#dsFull').onclick=()=>{ const el=$('#screen-dash'); try{ if(document.fullscreenElement) document.exitFullscreen(); else (el.requestFullscreen||el.webkitRequestFullscreen).call(el); }catch(e){ toast('Full screen is not available in this browser','warn'); } };
