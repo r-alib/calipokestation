@@ -30,6 +30,7 @@ td.num{font-family:var(--mono)}
 tr.bad td{background:#2a1116} tr.bad td:first-child{box-shadow:inset 3px 0 0 var(--err)} tr.sub td{background:#0f141e} tr.sub td:first-child{padding-left:34px} tr.done td{opacity:.5}
 .tscroll{overflow:auto;border:1px solid var(--border);border-radius:12px}
 .badge{display:inline-block;font-size:11px;font-weight:700;padding:3px 8px;border-radius:7px;background:var(--raised);color:var(--muted);white-space:nowrap} .badge.ok{background:#13301f;color:var(--ok)} .badge.err{background:#2a1116;color:var(--err)} .badge.warn{background:#2b2410;color:var(--warn)} .badge.info{background:#15233a;color:var(--info)} .badge.sub{background:#221a3a;color:var(--sub)} .badge.var{background:#2b2410;color:var(--warn)}
+.pvy{color:var(--ok,#3ecf8e);font-weight:800;font-size:17px} .pvn{color:var(--faint,#5c6679)}
 th.srt{cursor:pointer;user-select:none} th.srt:hover{color:var(--ink)} th.srt .ar{color:var(--accent)}
 .mono{font-family:var(--mono);font-size:12px} .mini{font-size:12px;color:var(--muted)} .low{color:var(--err);font-weight:700}
 .kvs{display:flex;gap:10px;flex-wrap:wrap} .kv{background:var(--panel2);border:1px solid var(--border);border-radius:12px;padding:10px 14px;min-width:110px} .kv .n{font-family:var(--mono);font-size:22px;font-weight:700} .kv .l{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
@@ -81,7 +82,7 @@ th.srt{cursor:pointer;user-select:none} th.srt:hover{color:var(--ink)} th.srt .a
   <div class="spacer"></div>
   <span class="badge" id="srcPill">loading…</span>
   <button class="btn sm" id="reloadSrc" title="Re-read the inventory sheet and the warehouse count">⟳ Inventory</button>
-  <span class="mini">v2026-11-28a</span>
+  <span class="mini">v2026-12-03a</span>
   <div id="hdrUser"></div>
 </header>
 <main id="app" class="hide">
@@ -606,12 +607,23 @@ function checkRows(s, scope){
   const out=[...m.values()].map(e=>{ e.need = e.mode==='all' ? Object.keys(e.by).reduce((a,k)=>a+e.by[k],0) : (set1.get(e.key)||1); e.locs=locsOf(e.name,e.variation); if(e.variation&&!e.locs.length) e.locsBase=locsOf(e.name); const it=invOf(e.name); e.loc=e.locs.length?e.locs[0].L:''; e.sheetLoc=(it&&it.loc&&!/^tba$/i.test(String(it.loc).trim()))?it.loc:''; return e; });
   return out.sort((a,b)=>(a.loc||'~').localeCompare(b.loc||'~',undefined,{numeric:true})||a.name.localeCompare(b.name)||a.variation.localeCompare(b.variation));
 }
-/* the picker's own order of the list: by location (default), by name or by quantity; a second click turns it round */
-let CK_SORT={k:'loc',dir:1}; try{ const c=JSON.parse(localStorage.getItem('cps.whss.cksort')||'null'); if(c&&/^(loc|name|need)$/.test(c.k)) CK_SORT={k:c.k,dir:c.dir===-1?-1:1}; }catch(e){}
+/* The stream right before this one (by stream date, then by when it was prepared). Its display usually still stands,
+   so a product that was in it can be taken from that display again instead of from the shelves. */
+function prevStreamOf(sid){ const s=STREAMS[sid]; if(!s) return null; const d=x=>String(x.date||''), c=x=>+x.createdAt||0; let best=null;
+  Object.keys(STREAMS).forEach(id=>{ if(id===sid) return; const x=STREAMS[id]; if(!x||!x.rounds) return;
+    if(!(d(x)<d(s)||(d(x)===d(s)&&c(x)<c(s)))) return;
+    if(!best||d(x)>d(STREAMS[best])||(d(x)===d(STREAMS[best])&&c(x)>c(STREAMS[best]))) best=id; });
+  return best; }
+function prevDisplay(sid){ const pid=prevStreamOf(sid); if(!pid) return null; const p=STREAMS[pid]; const m=new Map();
+  checkRows(p,'both').forEach(r=>{ const k=norm(r.name)+'|'+norm(r.variation); const set=m.get(k)||m.set(k,new Set()).get(k); Object.keys(r.by).forEach(rk=>set.add((p.rounds[rk]&&p.rounds[rk].label)||rk)); });
+  return {id:pid, name:p.name, of:r=>{ const v=m.get(norm(r.name)+'|'+norm(r.variation)); return v?[...v].sort():null; }}; }
+/* the picker's own order of the list: by location (default), by name, by quantity or "was in the previous stream first"; a second click turns it round */
+let CK_SORT={k:'loc',dir:1}; try{ const c=JSON.parse(localStorage.getItem('cps.whss.cksort')||'null'); if(c&&/^(loc|name|need|prev)$/.test(c.k)) CK_SORT={k:c.k,dir:c.dir===-1?-1:1}; }catch(e){}
 function sortCheck(rows){ const k=CK_SORT.k, d=CK_SORT.dir; const nm=(a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})||a.variation.localeCompare(b.variation,undefined,{numeric:true});
   return rows.slice().sort((a,b)=>{
     if(k==='name') return d*nm(a,b);
     if(k==='need') return d*(b.need-a.need)||nm(a,b);                                 // biggest first
+    if(k==='prev') return d*((b.prev?1:0)-(a.prev?1:0))||nm(a,b);                     // the ones from the previous display first
     const la=a.loc, lb=b.loc; if(!la||!lb){ if(la||lb) return la?-1:1; return nm(a,b); }   // products with no shelf always at the bottom
     return d*la.localeCompare(lb,undefined,{numeric:true})||nm(a,b); }); }
 /* the shelves to go to, with the units on each; the inventory sheet's location only when the count has the product nowhere */
@@ -625,17 +637,19 @@ function renderCheck(){
   const s=STREAMS[VIEW.sid]; if(!s){ VIEW={name:'home'}; return render(); }
   const rkAll=roundKeys(s);   /* one set at a time: the live round first, else the first one that is not finished */
   if(!VIEW.scope||rkAll.indexOf(VIEW.scope)<0) VIEW.scope=rkAll.find(k=>s.rounds[k].status==='live')||rkAll.find(k=>s.rounds[k].status!=='done')||rkAll[0];
-  const scope=VIEW.scope, rows=sortCheck(checkRows(s,scope)), picks=(s.picks&&s.picks[scope])||{};
-  const sh=(k,t,cls)=>'<th class="srt'+(cls?' '+cls:'')+'" data-srt="'+k+'" title="Sort by '+t.toLowerCase()+'">'+t+(CK_SORT.k===k?' <span class="ar">'+(CK_SORT.dir===1?(k==='need'?'▼':'▲'):(k==='need'?'▲':'▼'))+'</span>':'')+'</th>';
+  const scope=VIEW.scope, PV=prevDisplay(VIEW.sid), rows=sortCheck(checkRows(s,scope).map(r=>{ r.prev=PV?PV.of(r):null; return r; })), picks=(s.picks&&s.picks[scope])||{};
+  const inPrev=rows.filter(r=>r.prev).length;
+  const sh=(k,t,cls)=>'<th class="srt'+(cls?' '+cls:'')+'" data-srt="'+k+'" title="Sort by '+t.toLowerCase()+'">'+t+(CK_SORT.k===k?' <span class="ar">'+(CK_SORT.dir===1?(k==='need'||k==='prev'?'▼':'▲'):(k==='need'||k==='prev'?'▲':'▼'))+'</span>':'')+'</th>';
   const done=rows.filter(r=>picks[fbKey(r.key)]).length, units=rows.reduce((a,r)=>a+r.need,0);
   let h='<div class="row" style="margin-top:16px"><button class="btn ghost" id="ckBack">← Streams</button><h1>🧺 Picker checklist</h1><span class="mini">'+esc(s.name)+'</span><div class="spacer"></div>'+
     '<div class="seg">'+roundKeys(s).map(k=>[k,s.rounds[k].label]).map(x=>'<button data-sc="'+x[0]+'" class="'+(scope===x[0]?'on':'')+'">'+esc(x[1])+'</button>').join('')+'</div></div>'+
-    '<div class="note">Bring <b>one sample</b> of each product for the display. Products marked <span class="badge">full qty</span> and <span class="badge info">Random</span> are brought in full quantity. Products of a set carry the set’s tag — one sample of the whole set, with the set’s barcode label on it (print it in 🧩 Sets); a set listed in 🧺 Picker rules is brought in full quantity. A yellow badge <span class="badge var">name</span> means that exact confirmed variation must be brought, not a regular blind one.</div>'+
-    '<div class="row" style="margin-top:12px"><div class="kvs"><div class="kv"><div class="n">'+done+' / '+rows.length+'</div><div class="l">picked</div></div><div class="kv"><div class="n">'+fmt(units)+'</div><div class="l">units to bring</div></div></div><div class="spacer"></div><span class="mini">Sort</span><div class="seg" id="ckSort">'+[['loc','Location'],['name','Name'],['need','Quantity']].map(x=>'<button data-srt="'+x[0]+'" class="'+(CK_SORT.k===x[0]?'on':'')+'">'+x[1]+(CK_SORT.k===x[0]?' '+(CK_SORT.dir===1?(x[0]==='need'?'↓':'↑'):(x[0]==='need'?'↑':'↓')):'')+'</button>').join('')+'</div>'+(done?'<button class="btn ghost" id="ckClear">Clear the ticks</button>':'')+'</div>'+
-    '<div class="card" style="padding:0"><div class="tscroll" style="border:0"><table><thead><tr><th style="width:44px"></th><th style="width:44px"></th>'+sh('name','Product')+sh('loc','Location')+sh('need','Bring','num')+'<th class="num" title="Counted in the warehouse minus the units of orders that are not packed yet">Available in WH</th></tr></thead><tbody>'+
+    '<div class="note">Bring <b>one sample</b> of each product for the display. Products marked <span class="badge">full qty</span> and <span class="badge info">Random</span> are brought in full quantity. Products of a set carry the set’s tag — one sample of the whole set, with the set’s barcode label on it (print it in 🧩 Sets); a set listed in 🧺 Picker rules is brought in full quantity. A yellow badge <span class="badge var">name</span> means that exact confirmed variation must be brought, not a regular blind one.'+(PV?' A <b class="pvy">✓</b> in the <b>Prev.</b> column means the product was in the previous stream — <b>'+esc(PV.name)+'</b> — so it can be taken from that display again.':'')+'</div>'+
+    '<div class="row" style="margin-top:12px"><div class="kvs"><div class="kv"><div class="n">'+done+' / '+rows.length+'</div><div class="l">picked</div></div><div class="kv"><div class="n">'+fmt(units)+'</div><div class="l">units to bring</div></div>'+(PV?'<div class="kv"><div class="n">'+inPrev+' / '+rows.length+'</div><div class="l">were in the previous stream</div></div>':'')+'</div><div class="spacer"></div><span class="mini">Sort</span><div class="seg" id="ckSort">'+[['loc','Location'],['name','Name'],['need','Quantity']].concat(PV?[['prev','Prev. stream']]:[]).map(x=>'<button data-srt="'+x[0]+'" class="'+(CK_SORT.k===x[0]?'on':'')+'">'+x[1]+(CK_SORT.k===x[0]?' '+(CK_SORT.dir===1?(x[0]==='need'||x[0]==='prev'?'↓':'↑'):(x[0]==='need'||x[0]==='prev'?'↑':'↓')):'')+'</button>').join('')+'</div>'+(done?'<button class="btn ghost" id="ckClear">Clear the ticks</button>':'')+'</div>'+
+    '<div class="card" style="padding:0"><div class="tscroll" style="border:0"><table><thead><tr><th style="width:44px"></th><th style="width:44px"></th>'+sh('name','Product')+(PV?'<th class="srt" data-srt="prev" style="width:64px;text-align:center" title="Was this product in the previous stream — '+esc(PV.name)+'? Click to sort">Prev.'+(CK_SORT.k==='prev'?' <span class="ar">'+(CK_SORT.dir===1?'▼':'▲')+'</span>':'')+'</th>':'')+sh('loc','Location')+sh('need','Bring','num')+'<th class="num" title="Counted in the warehouse minus the units of orders that are not packed yet">Available in WH</th></tr></thead><tbody>'+
     rows.map(r=>{ const on=!!picks[fbKey(r.key)];
       return '<tr class="'+(on?'done':'')+'"><td><input type="checkbox" class="chk" data-pk="'+esc(r.key)+'"'+(on?' checked':'')+'></td><td>'+imgOf(r.name,r.variation)+'</td><td><b>'+esc(r.name)+'</b> '+varBadge(r.variation)+' '+(r.tag?'<span class="badge '+(r.tag==='Random'?'info':'sub')+'">'+esc(r.tag)+'</span>':'')+(r.mode==='all'&&r.tag!=='Random'?' <span class="badge">full qty</span>':'')+
         (r.mode==='all'&&scope==='both'&&Object.keys(r.by).length>1?'<div class="mini">'+Object.keys(r.by).sort().map(k=>s.rounds[k].label+': '+r.by[k]).join(' · ')+'</div>':'')+'</td>'+
+        (PV?'<td style="text-align:center">'+(r.prev?'<span class="pvy" title="Was in '+esc(PV.name)+' · '+esc(r.prev.join(', '))+'">✓</span>':'<span class="pvn" title="Not in '+esc(PV.name)+'">—</span>')+'</td>':'')+
         '<td class="mono">'+locCell(r)+'</td><td class="num" style="font-size:17px;font-weight:700">'+r.need+'</td>'+stockCell(r.name,r.need,r.variation)+'</tr>'; }).join('')+
     '</tbody></table></div></div>';
   $('#body').innerHTML=h;
