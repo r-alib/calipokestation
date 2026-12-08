@@ -45,6 +45,9 @@ table.two th.orig,table.two td.orig{border-left:2px solid var(--border)} table.t
 table.two td.orig,table.two td.orig2{background:#0f141e} table.two tr:hover td.orig,table.two tr:hover td.orig2{background:#121826}
 table.two tr.cont td{border-top:0} table.two tr.bad td.orig,table.two tr.bad td.orig2{background:#211017}
 .modal.wide .sugg{max-height:240px}
+.kv.click{cursor:pointer} .kv.click:hover{border-color:var(--accent)} .kv.on{border-color:var(--accent);background:#11211a;box-shadow:0 0 0 1px var(--accent) inset}
+table.two tr.warnrow td{background:#221d0d} table.two tr.warnrow td:first-child{box-shadow:inset 3px 0 0 var(--warn)} table.two tr.warnrow td.orig,table.two tr.warnrow td.orig2{background:#1c180c}
+.trk{cursor:text;border-bottom:1px dashed transparent} .trk:hover{border-bottom-color:var(--muted)}
 </style>
 </head>
 <body>
@@ -89,7 +92,7 @@ table.two tr.cont td{border-top:0} table.two tr.bad td.orig,table.two tr.bad td.
        (read in the browser, nothing stored; "Send to Orders" writes days/{day}/{pid}/rows).
    Read-only: inventory sheet (names, variations, UPC = column E, qty = column G).
    ============================================================ */
-const BUILD='2026-12-08a';
+const BUILD='2026-12-08b';
 const INVENTORY_SHEET_ID='13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw';
 const DEFAULT_RULES_URL='https://docs.google.com/spreadsheets/d/1ubC3c480zV34fXsWxgZvXTxth-PGEb3g9hfKr8gKoAA/edit';
 const DEFAULT_TEMPLATE_URL='https://docs.google.com/spreadsheets/d/1zao37QlGKfcK9EpPWo84pr9KhhIY0xL2eVKPmDHZpkk/edit';
@@ -156,7 +159,11 @@ function srcPill(){ const p=$('#srcPill'); const n=Object.values(RB.tabs).reduce
 
 /* ---------------- conversion ---------------- */
 const rk=pid=>{ const p=PLATFORMS[pid]; return p&&p.rulesFrom&&PLATFORMS[p.rulesFrom]?p.rulesFrom:pid; };   // platforms may share one rule set (DollDrop2 / DollDrop3 → DollDrop)
-const ruleKey=(pn,pv)=>fbKey(norm(pn)+'||'+(isDefault(pv)?'':norm(pv)));
+/* Best Buy adds its own codes to the end of a name — "… Blind Box (Product SKU : CZ9LZ8R65S | Offer SKU : S77710)". They are not part of the name. */
+const cleanPn=v=>String(v==null?'':v).replace(/\s*\((?:\s*(?:product|offer|shop|seller)\s+sku\s*:[^)|]*\|?)+\)\s*$/i,'').trim();
+/* a tracking id never has spaces or line breaks inside ("9400 1501 0615 1496 5875 90" → "9400150106151496587590") */
+const cleanTrk=v=>String(v==null?'':v).replace(/\s+/g,'');
+const ruleKey=(pn,pv)=>fbKey(norm(cleanPn(pn))+'||'+(isDefault(pv)?'':norm(pv)));
 const tabNameOf=pid=>{ const p=PLATFORMS[rk(pid)]; return p?String(p.rulesTab||p.name||''):''; };
 const tabOf=pid=>RB.tabs[norm(tabNameOf(pid))]||null;
 function invVar(item,variation){ const it=INV.items[norm(item)]; if(!it) return null; return it.vars[norm(variation||'Default')]||null; }
@@ -170,7 +177,7 @@ function lookup(pid,pn,pv){ const rid=rk(pid), k=ruleKey(pn,pv);
 const perOf=(item,variation,fb)=>{ const iv=invVar(item,variation); return Math.max(1,(iv&&iv.qty)||int(fb)||1); };
 const SCI=/^\d(\.\d+)?E\+\d+$/i;
 /* one line of the report → {status:'sheet'|'learned'|'bundle'|'auto'|'bad', out:[{item,variation,qty,per,miss}], why, warn:[]} */
-function convert(pid,row){ const q=int(row.q); const c={t:String(row.t||'').trim(),o:String(row.o||'').trim(),pn:row.pn||'',pv:row.pv||'',rq:row.q,status:'bad',out:[],why:'',warn:[]};
+function convert(pid,row){ const q=int(row.q); const c={t:cleanTrk(row.t),o:String(row.o||'').trim(),pn:cleanPn(row.pn),pv:row.pv||'',rq:row.q,status:'bad',out:[],why:'',warn:[]};
   if(!c.t) c.warn.push('no tracking id'); else if(SCI.test(c.t)) c.warn.push('tracking id shortened by Excel');
   if(SCI.test(c.o)) c.warn.push('order id shortened by Excel');
   if(!(q>0)){ c.why='quantity is not a number'; return c; }
@@ -178,7 +185,7 @@ function convert(pid,row){ const q=int(row.q); const c={t:String(row.t||'').trim
   const m=lookup(pid,row.pn,row.pv);
   if(m&&m.kind==='bundle'){ c.status='bundle'; c.bundle=m.b; c.out=m.b.comps.map(x=>line(x.item,x.var||'Default',Math.max(1,int(x.qty)||1),0)); }
   else if(m){ c.status=m.kind; c.rule=m.r; c.out=[line(m.r.item,m.r.var||'Default',1,m.r.qty)]; }
-  else { const it=INV.items[norm(row.pn)]; const v=it&&it.vars[isDefault(row.pv)?'default':norm(row.pv)];
+  else { const it=INV.items[norm(c.pn)]; const v=it&&it.vars[isDefault(row.pv)?'default':norm(row.pv)];
     if(v){ c.status='auto'; c.out=[{item:it.name,variation:v.v,qty:v.qty*q,per:v.qty,miss:false}]; }
     else { c.why=it?'variation "'+row.pv+'" is not in the inventory for this product':'no rule for this product'; return c; } }
   if(c.out.some(x=>x.miss)) c.warn.push('not in the inventory sheet');
@@ -252,7 +259,7 @@ function readReport(){ const u=UP; const grid=u.sheets[u.si].grid, m=u.map; cons
     if(r===u.head+1&&q&&!/\d/.test(q)) continue;                                              // TikTok puts a row of column descriptions under the header
     if(m.st>=0&&/cancel/i.test(g(row,m.st))){ left++; continue; }
     if(m.t>=0&&row[m.t]&&row[m.t].lossy) lossy++;
-    rows.push({t:g(row,m.t),pn,pv:g(row,m.pv),q:q.replace(/\.0+$/,''),o:g(row,m.o)}); }
+    rows.push({t:cleanTrk(g(row,m.t)),pn:cleanPn(pn),pv:g(row,m.pv),q:q.replace(/\.0+$/,''),o:g(row,m.o)}); }
   u.left=left; u.lossy=lossy; return rows; }
 async function openReport(file,text){ const pid=curP, p=PLATFORMS[pid]; if(!p) return;
   let sheets=[], name=file?file.name:'pasted table';
@@ -278,7 +285,7 @@ document.addEventListener('paste',e=>{ if(tab!=='orders'||!R||_m) return; const 
 
 function chipsHTML(count){ return platList(showHidden).map(p=>{ let c='', bad=0; if(count==='rules'){ const t=tabOf(p.id); c=fmt((t?t.count:0)+Object.keys(LEARNED[rk(p.id)]||{}).length); } else { const cv=convOf(p.id); bad=cv.filter(x=>x.status==='bad').length; c=cv.length+(bad?' · <span style="color:var(--err)">'+bad+'⚠</span>':''); }
     return '<button class="chip'+(p.id===curP?' on':'')+(bad?' haserr':'')+(p.hidden?' hid':'')+'" data-p="'+p.id+'">'+esc(p.name)+'<span class="c">'+c+'</span></button>'; }).join('')+'<button class="chip" id="toggleHidden" style="border-style:dashed;color:var(--muted)">'+(showHidden?'hide hidden':'show hidden')+'</button>'; }
-function wireChips(){ $$('#pchips [data-p]').forEach(b=>b.onclick=()=>{ curP=b.dataset.p; render(); }); const th=$('#toggleHidden'); if(th) th.onclick=()=>{ showHidden=!showHidden; render(); }; }
+function wireChips(){ $$('#pchips [data-p]').forEach(b=>b.onclick=()=>{ curP=b.dataset.p; convF='all'; render(); }); const th=$('#toggleHidden'); if(th) th.onclick=()=>{ showHidden=!showHidden; render(); }; }
 const SRC_BADGE={sheet:'',learned:'<span class="badge info" title="Rule added on this page">added here</span>',bundle:'<span class="badge sub">bundle</span>',auto:'<span class="badge" title="The name in the report is exactly an inventory name — no rule needed">exact name</span>'};
 function renderOrders(){ const p=PLATFORMS[curP]; const body=$('#body');
   if(!p){ body.innerHTML='<div class="card">No platforms — add one in ⚙ Platforms & sources.</div>'; return; }
@@ -300,14 +307,18 @@ function renderOrders(){ const p=PLATFORMS[curP]; const body=$('#body');
     $$('#body [data-map]').forEach(s=>s.onchange=()=>{ const f=s.dataset.map, v=+s.value; for(const k in u.map) if(k!==f&&u.map[k]===v&&v>=0) u.map[k]=-1; u.map[f]=v; const hd=u.sheets[u.si].grid[u.head]||[]; const cols={}; ['t','pn','pv','q','o'].forEach(k=>{ if(u.map[k]>=0) cols[k]=String(hd[u.map[k]]||''); }); R.child('platforms/'+curP+'/cols').set(cols); saveRows(curP,readReport(),u.file); }); }
   renderConv();
 }
+let convF='all';      // which lines the table shows: all | bad (need a fix) | warn (rule found, product not in inventory) | not (no tracking id)
 function renderConv(){ const host=$('#conv'); if(!host) return; const p=PLATFORMS[curP]; const conv=convOf(curP); if(!conv.length){ host.innerHTML='<div class="card"><p class="mini" style="margin:0">No sales report loaded for '+esc(p.name)+' on '+esc(usDate(DAY))+' yet.</p></div>'; return; }
   const bad=conv.filter(c=>c.status==='bad'); const out=importRows(curP); const units=out.reduce((a,r)=>a+r[3],0); const noT=conv.filter(c=>!c.t).length; const bun=conv.filter(c=>c.status==='bundle').length; const miss=conv.filter(c=>c.warn.includes('not in the inventory sheet')).length; const sci=conv.filter(c=>c.warn.some(w=>/shortened/.test(w))).length;
   const labels=new Set(conv.map(c=>c.t).filter(Boolean)).size;
-  let n=0; const body=conv.map((c,i)=>{ const span=Math.max(1,c.out.length); const right='<td rowspan="'+span+'" class="orig">'+esc(c.pn)+(c.pv?' <span class="mini">· '+esc(c.pv)+'</span>':'')+'</td><td rowspan="'+span+'" class="num mono orig2">'+esc(c.rq)+'</td><td rowspan="'+span+'" class="orig2">'+(SRC_BADGE[c.status]||'')+(c.status==='bundle'&&span>1?' <span class="mini">'+span+' items</span>':'')+c.warn.filter(w=>w!=='no tracking id').map(w=>' <span class="badge warn">'+esc(w)+'</span>').join('')+'</td><td rowspan="'+span+'" class="orig2"><button class="btn sm '+(c.status==='bad'?'warn':'ghost')+'" data-fix="'+i+'">'+(c.status==='bad'?'Fix':'✎')+'</button></td>';
-      const tcell='<td class="mono">'+(c.t?esc(c.t):'<button class="btn sm ghost" data-trk="'+i+'" title="No tracking id in the report — click to type it, or leave it empty and fill it in the sheet later" style="color:var(--muted);border-style:dashed">＋ tracking</button>')+'</td>';
+  const isWarn=c=>c.status!=='bad'&&c.warn.includes('not in the inventory sheet'); const cnt={bad:bad.length,warn:miss,not:noT};
+  if(convF!=='all'&&!cnt[convF]) convF='all';                                             // nothing left to fix → the whole list again
+  const shown=c=>convF==='all'||(convF==='bad'&&c.status==='bad')||(convF==='warn'&&isWarn(c))||(convF==='not'&&!c.t);
+  let n=0; const body=conv.map((c,i)=>{ if(c.status!=='bad') n+=c.out.length; if(!shown(c)) return ''; n-=c.status!=='bad'?c.out.length:0; const span=Math.max(1,c.out.length); const right='<td rowspan="'+span+'" class="orig">'+esc(c.pn)+(c.pv?' <span class="mini">· '+esc(c.pv)+'</span>':'')+'</td><td rowspan="'+span+'" class="num mono orig2">'+esc(c.rq)+'</td><td rowspan="'+span+'" class="orig2">'+(SRC_BADGE[c.status]||'')+(c.status==='bundle'&&span>1?' <span class="mini">'+span+' items</span>':'')+c.warn.filter(w=>w!=='no tracking id').map(w=>' <span class="badge warn">'+esc(w)+'</span>').join('')+'</td><td rowspan="'+span+'" class="orig2"><button class="btn sm '+(c.status==='bad'?'warn':'ghost')+'" data-fix="'+i+'">'+(c.status==='bad'?'Fix':'✎')+'</button></td>';
+      const tcell='<td class="mono">'+(c.t?'<span class="trk" data-trk="'+i+'" title="Click to change the tracking id">'+esc(c.t)+'</span>':'<button class="btn sm ghost" data-trk="'+i+'" title="No tracking id in the report — click to type it, or leave it empty and fill it in the sheet later" style="color:var(--muted);border-style:dashed">＋ tracking</button>')+'</td>';
       if(c.status==='bad') return '<tr class="bad"><td class="mini">—</td>'+tcell+'<td colspan="3" style="color:var(--err)">'+esc(c.why)+'</td><td class="mono">'+esc(c.o)+'</td>'+right+'</tr>';
-      return c.out.map((x,k)=>{ n++; return '<tr class="'+(c.status==='auto'?'auto':'')+(k?' cont':'')+'"><td class="mini">'+n+'</td>'+tcell+'<td><b>'+esc(x.item)+'</b>'+(x.miss?' <span class="badge warn" title="This item + variation is not in the inventory sheet">?</span>':'')+'</td><td>'+esc(x.variation)+'</td><td class="num mono"><b>'+fmt(x.qty)+'</b>'+(x.per>1?' <span class="mini">×'+x.per+'</span>':'')+'</td><td class="mono">'+esc(c.o)+'</td>'+(k?'':right)+'</tr>'; }).join(''); }).join('');
-  host.innerHTML='<div class="card"><div class="row"><div class="kvs"><div class="kv"><div class="n">'+conv.length+'</div><div class="l">lines in the report</div></div><div class="kv"><div class="n">'+out.length+'</div><div class="l">rows for import</div></div><div class="kv"><div class="n">'+labels+'</div><div class="l">labels</div></div><div class="kv"><div class="n">'+fmt(units)+'</div><div class="l">units</div></div><div class="kv '+(bad.length?'err':'ok')+'"><div class="n">'+bad.length+'</div><div class="l">need a fix</div></div>'+(noT?'<div class="kv"><div class="n" style="color:var(--warn)">'+noT+'</div><div class="l">without tracking</div></div>':'')+'</div><div class="spacer"></div>'+(DAYSHEET&&DAYSHEET.url?'<a class="btn" target="_blank" rel="noopener" href="'+esc(DAYSHEET.url)+'">↗ Import sheet</a>':'')+'<button class="btn primary" id="copyImp">📋 Copy the table</button></div>'+
+      return c.out.map((x,k)=>{ n++; return '<tr class="'+(isWarn(c)?'warnrow':c.status==='auto'?'auto':'')+(k?' cont':'')+'"><td class="mini">'+n+'</td>'+tcell+'<td><b>'+esc(x.item)+'</b>'+(x.miss?' <span class="badge warn" title="This item + variation is not in the inventory sheet">?</span>':'')+'</td><td>'+esc(x.variation)+'</td><td class="num mono"><b>'+fmt(x.qty)+'</b>'+(x.per>1?' <span class="mini">×'+x.per+'</span>':'')+'</td><td class="mono">'+esc(c.o)+'</td>'+(k?'':right)+'</tr>'; }).join(''); }).join('');
+  host.innerHTML='<div class="card"><div class="row"><div class="kvs"><div class="kv"><div class="n">'+conv.length+'</div><div class="l">lines in the report</div></div><div class="kv"><div class="n">'+out.length+'</div><div class="l">rows for import</div></div><div class="kv"><div class="n">'+labels+'</div><div class="l">labels</div></div><div class="kv"><div class="n">'+fmt(units)+'</div><div class="l">units</div></div><div class="kv '+(bad.length?'err click':'ok')+(convF==='bad'?' on':'')+'" '+(bad.length?'data-cf="bad" title="Click to show only these lines"':'')+'><div class="n">'+bad.length+'</div><div class="l">need a fix</div></div>'+(miss?'<div class="kv click'+(convF==='warn'?' on':'')+'" data-cf="warn" title="A rule was found, but its product or variation is not in the inventory sheet. Click to show only these lines"><div class="n" style="color:var(--warn)">'+miss+'</div><div class="l">to check</div></div>':'')+(noT?'<div class="kv click'+(convF==='not'?' on':'')+'" data-cf="not" title="Click to show only these lines"><div class="n" style="color:var(--warn)">'+noT+'</div><div class="l">without tracking</div></div>':'')+'</div>'+(convF!=='all'?'<button class="btn sm" id="cfAll">Show all '+conv.length+' lines</button>':'')+'<div class="spacer"></div>'+(DAYSHEET&&DAYSHEET.url?'<a class="btn" target="_blank" rel="noopener" href="'+esc(DAYSHEET.url)+'">↗ Import sheet</a>':'')+'<button class="btn primary" id="copyImp">📋 Copy the table</button></div>'+
     (bad.length?'<div class="note err">'+bad.length+' line(s) are not recognised. Press <b>Fix</b> and choose the product (the rule is saved and written into the rules workbook) or mark the line as a bundle (remembered here only).</div>':'')+
     (bun?'<div class="note">'+bun+' line(s) are bundles — each one is written as a separate row per product, with the same tracking id and order id.</div>':'')+
     (miss?'<div class="note warn">'+miss+' line(s) use a rule whose item or variation is not in the inventory sheet — Pick & Pack will not recognise it. Press ✎ to choose the right product.</div>':'')+
@@ -315,7 +326,12 @@ function renderConv(){ const host=$('#conv'); if(!host) return; const p=PLATFORM
     '<div class="tscroll" style="margin-top:12px"><table class="two"><thead><tr><th colspan="6" class="zone">For the import sheet — copied by the button</th><th colspan="4" class="zone orig2">In the report — for checking</th></tr><tr><th style="top:31px">#</th><th style="top:31px">Tracking ID</th><th style="top:31px">Item Name</th><th style="top:31px">Variation</th><th class="num" style="top:31px">Quantity</th><th style="top:31px">Order ID</th><th class="orig" style="top:31px">Product name · variation</th><th class="num orig2" style="top:31px">Qty</th><th class="orig2" style="top:31px"></th><th class="orig2" style="top:31px"></th></tr></thead><tbody>'+body+'</tbody></table></div>'+
     '<p class="mini" style="margin-top:8px"><b>Copy the table</b> copies the five left columns without the header — paste them at A2 of the tab <b>IMP_'+esc(p.name)+'</b> of the import sheet. Lines without a tracking id are copied with an empty first cell.</p></div>';
   $$('#conv [data-fix]').forEach(b=>b.onclick=()=>{ const c=conv[+b.dataset.fix]; openFix(curP,c.pn,c.pv); });
-  $$('#conv [data-trk]').forEach(b=>b.onclick=async()=>{ const i=+b.dataset.trk; const v=prompt('Tracking id for this line:\n'+conv[i].pn+(conv[i].o?'\nOrder '+conv[i].o:''),''); if(v==null||!v.trim()) return; const rows=rowsOf(curP).slice(); const o=rows[i].o; const all=o&&rows.some((r,k)=>k!==i&&r.o===o&&!String(r.t||'').trim())&&confirm('Use it for every line of order '+o+' that has no tracking id?'); rows.forEach((r,k)=>{ if(k===i||(all&&r.o===o&&!String(r.t||'').trim())) rows[k]=Object.assign({},r,{t:v.trim()}); }); UP=null; await saveRows(curP,rows,(ROWS[curP]||{}).file); });
+  $$('#conv [data-cf]').forEach(b=>b.onclick=()=>{ convF=convF===b.dataset.cf?'all':b.dataset.cf; renderConv(); }); const ca=$('#cfAll'); if(ca) ca.onclick=()=>{ convF='all'; renderConv(); };
+  /* type or change a tracking id; the same order's lines that carry the same (or no) tracking id can follow */
+  $$('#conv [data-trk]').forEach(b=>b.onclick=async()=>{ const i=+b.dataset.trk; const old=conv[i].t; const inp=prompt((old?'Change the tracking id':'Tracking id')+' for this line:\n'+conv[i].pn+(conv[i].o?'\nOrder '+conv[i].o:'')+(old?'\n\nLeave it empty to remove the tracking id.':''),old); if(inp==null) return; const v=cleanTrk(inp); if(v===old) return; if(!v&&!old) return;
+    const rows=rowsOf(curP).slice(); const o=rows[i].o; const same=(r,k)=>k!==i&&o&&r.o===o&&cleanTrk(r.t)===old; const others=rows.filter(same).length;
+    const all=others>0&&confirm(old?'Order '+o+' has '+others+' more line(s) with the tracking id '+old+'. Change them too?':'Use it for the other '+others+' line(s) of order '+o+' that have no tracking id?');
+    rows.forEach((r,k)=>{ if(k===i||(all&&same(r,k))) rows[k]=Object.assign({},r,{t:v}); }); UP=null; await saveRows(curP,rows,(ROWS[curP]||{}).file); });
   $('#copyImp').onclick=()=>{ if(bad.length&&!confirm(bad.length+' line(s) are not recognised and will be left out. Copy anyway?')) return; copyText(out.map(r=>r.join('\t')).join('\n'),'Copied '+out.length+' row(s) for IMP_'+p.name+' (without the header)'); CPAuth.log('order_prep_copy',{text:p.name+' · '+usDate(DAY)+' · '+out.length+' row(s)'+(bad.length?' · '+bad.length+' left out':'')}); };
 }
 
@@ -606,7 +622,7 @@ function lbExport(){ const rows=[LB_COLS].concat(lbRows().map(r=>[r[0],r[1],r[2]
   ws['!cols']=[{wch:28},{wch:60},{wch:14},{wch:9},{wch:24}]; const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,LB.res.platform.slice(0,31));
   const name=LB.xlsx.name.replace(/\.xlsx$/i,'')+' - Tracking.xlsx'; XLSX.writeFile(wb,name); toast('Saved '+name,'ok'); }
 function lbSend(){ const res=LB.res, pid=LB.target, p=PLATFORMS[pid]; if(!p){ toast('Choose the platform to send the lines to','warn'); return; }
-  const rows=res.lines.map(l=>({t:l.tracking,pn:l.item,pv:l.variation,q:String(l.qty),o:l.order})); const noT=rows.filter(r=>!r.t).length; const cur=rowsOf(pid);
+  const rows=res.lines.map(l=>({t:cleanTrk(l.tracking),pn:cleanPn(l.item),pv:l.variation,q:String(l.qty),o:l.order})); const noT=rows.filter(r=>!r.t).length; const cur=rowsOf(pid);
   const go=async mode=>{ let out=rows; if(mode==='add'){ const key=r=>FIELDS.map(([f])=>r[f]==null?'':String(r[f])).join('\u0001'); const have=new Set(cur.map(key)); out=cur.concat(rows.filter(r=>!have.has(key(r)))); }
     await R.child('days/'+DAY+'/'+pid).set({rows:out,at:Date.now(),by:CPAuth.user.name,file:LB.xlsx.name+' (labels)'}); UP=null; CPAuth.log('order_prep_labels',{text:p.name+' · '+usDate(DAY)+' · '+rows.length+' line(s) from labels'+(noT?' · '+noT+' without tracking':'')});
     closeModal(); curP=pid; toast(rows.length+' line(s) sent to '+p.name+' · '+usDate(DAY),'ok'); setTab('orders'); };
@@ -617,7 +633,7 @@ function lbSend(){ const res=LB.res, pid=LB.target, p=PLATFORMS[pid]; if(!p){ to
   d.dataset.keep='1'; d.querySelector('#lsX').onclick=()=>{ closeModal(); render(); }; d.querySelector('#lsRep').onclick=()=>go('replace'); const a=d.querySelector('#lsAdd'); if(a) a.onclick=()=>go('add'); }
 function renderLabels(){ const body=$('#body'); const ready=LB.xlsx&&LB.pdfs.length; const files=(LB.xlsx?[LB.xlsx]:[]).concat(LB.pdfs);
   let h='<div class="card"><div class="row"><h2 style="margin:0;font-family:var(--disp)">Labels → Orders</h2><span class="mini">Restores the full tracking numbers Excel shortened in a Walmart or Best Buy Daily Shipment workbook, using the label PDFs, and builds the order lines for the Orders tab.</span></div>'+
-    '<div class="dropz" id="lbDrop"><div class="row"><b>Drop the Daily Shipment .xlsx and the label PDFs here</b><span class="mini">one workbook · every label PDF for it (several are fine) · read in this browser, nothing is uploaded</span><div class="spacer"></div><button class="btn" id="lbPick" '+(LB.busy?'disabled':'')+'>Choose files</button><input type="file" id="lbFile" multiple accept=".xlsx,.pdf" class="hide"></div>'+
+    '<div class="dropz" id="lbDrop"><div class="row"><b>Drop the Daily Shipment .xlsx and the label PDFs here</b><span class="mini">one workbook · every label PDF for it (several are fine) · read in this browser, nothing is uploaded</span><div class="spacer"></div><button class="btn" id="lbPick" '+(LB.busy?'disabled':'')+'>Choose files</button><button class="btn danger" id="lbClear" '+(LB.busy||!(files.length||LB.res||LB.err)?'disabled':'')+' title="Remove the files and the result to start with new files">✕ Clear</button><input type="file" id="lbFile" multiple accept=".xlsx,.pdf" class="hide"></div>'+
     (files.length?'<div class="flist">'+files.map((f,i)=>'<div class="frow"><span class="badge '+(f===LB.xlsx?'ok':'info')+'">'+(f===LB.xlsx?'XLSX':'PDF')+'</span><span class="fname">'+esc(f.name)+'</span><span class="mini">'+fsize(f.size)+'</span><button class="btn sm ghost" data-rm="'+i+'" '+(LB.busy?'disabled':'')+' title="Remove">✕</button></div>').join('')+'</div>':'')+'</div>'+
     '<div class="row" style="margin-top:12px"><button class="btn primary" id="lbGo" '+(ready&&!LB.busy?'':'disabled')+'>'+(LB.res?'⟳ Match again':'▶ Match labels')+'</button><span class="mini">'+(LB.busy?'':ready?'Ready: 1 workbook, '+LB.pdfs.length+' PDF.':!LB.xlsx&&!LB.pdfs.length?'Add one .xlsx and at least one PDF.':!LB.xlsx?'Add the .xlsx workbook.':'Add at least one label PDF.')+'</span>'+
     (LB.busy?'<div class="pbar"><i id="lbProgB" style="width:'+LB.pct+'%"></i></div><span class="mini" id="lbProgT">'+esc(LB.prog)+'</span>':'')+'</div>'+
@@ -643,7 +659,7 @@ function renderLabels(){ const body=$('#body'); const ready=LB.xlsx&&LB.pdfs.len
       res.lines.map((l,i)=>{ const u=l.tracking?null:whyOf[l.order]; return '<tr class="'+(l.tracking?'':'bad')+'"><td class="mini">'+(i+1)+'</td><td class="mono">'+(l.tracking?esc(l.tracking):'<span style="color:var(--err);font-family:var(--body);font-size:13px">'+esc(LB_WHY[l.why]||'no tracking id')+'</span>'+(u&&u.left?'<div class="mini">left in Excel: '+esc(u.left)+'</div>':'')+(u&&u.cands.length?'<div class="mini">labels of this order: '+u.cands.map(c=>esc(c.tracking)).join(', ')+'</div>':''))+'</td><td>'+esc(l.item)+'</td><td>'+esc(l.variation)+'</td><td class="num mono">'+esc(l.qty)+'</td><td class="mono">'+esc(l.order)+'</td></tr>'; }).join('')+'</tbody></table></div>'+
       '<p class="mini" style="margin-top:8px"><b>Send to Orders</b> puts these lines into the chosen platform for the shift day in the header, exactly as if their report was loaded there; rules are applied on the Orders tab. <b>Copy table</b> copies the five columns without the header.</p></div>'; }
   body.innerHTML=h;
-  const fi=$('#lbFile'); $('#lbPick').onclick=()=>fi.click(); fi.onchange=()=>{ lbAdd(fi.files); };
+  const fi=$('#lbFile'); $('#lbPick').onclick=()=>fi.click(); $('#lbClear').onclick=()=>{ if(LB.busy) return; LB={xlsx:null,pdfs:[],busy:false,prog:'',pct:0,res:null,err:'',target:'',secs:0}; renderLabels(); }; fi.onchange=()=>{ lbAdd(fi.files); };
   $$('#body [data-rm]').forEach(b=>b.onclick=()=>{ if(LB.busy) return; const f=files[+b.dataset.rm]; if(f===LB.xlsx) LB.xlsx=null; else LB.pdfs=LB.pdfs.filter(p=>p!==f); LB.res=null; LB.err=''; renderLabels(); });
   $('#lbGo').onclick=lbRun;
   if(res){ $('#lbTarget').onchange=e=>{ LB.target=e.target.value; }; $('#lbSend').onclick=lbSend; $('#lbXlsx').onclick=lbExport;
