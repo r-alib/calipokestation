@@ -1130,7 +1130,7 @@ const EXTERNAL_MODES = { avgcost:'avg-cost.html', fuggler:'fuggler-inventory.htm
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-12-04a · Update inventory button in the header (admins): one click refreshes the shifts and the New Shipment catalog';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-08a · shifts load the new import sheet: tabs IMP_<platform> are read as <platform>, Main / SOH Copy / Main UPC are skipped';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -1218,11 +1218,17 @@ const _proxy={ord:null, inv:null};
    ============================================================ */
 /* an id cell (tracking / order #): when the sheet stores it as a number, write all its digits */
 function idCell(rows,rawRows,r,c){ if(c<0) return ''; const raw=rawRows[r]&&rawRows[r][c]; if(typeof raw==='number'&&isFinite(raw)&&Math.abs(raw)>=1e6) return raw.toLocaleString('fullwide',{useGrouping:false,maximumFractionDigits:0}); return String((rows[r]&&rows[r][c])??'').trim(); }
+/* Two layouts of the orders workbook are read the same way:
+   · the old one — every tab with "tracking id" + "item name" is a platform, named like the tab;
+   · the import sheet made by ORDER PREP — tabs IMP_Tiktok, IMP_Walmart … are the platforms Tiktok, Walmart …,
+     and the helper tabs Main, SOH Copy and Main UPC are never read. */
+const NOT_ORDER_TABS=['main','soh copy','main upc'];
+const platformOfTab=sn=>String(sn).replace(/^\s*IMP[_ ]\s*/i,'').trim()||String(sn);
 function parseOrders(arrayBuf){
   const wb = XLSX.read(arrayBuf, {type:'array'});
   const platforms={};
   for(const sn of wb.SheetNames){
-    if(INVENTORY_NAMES.includes(norm(sn))) continue; // ignore an inventory tab if present
+    if(INVENTORY_NAMES.includes(norm(sn))||NOT_ORDER_TABS.includes(norm(sn))) continue; // ignore an inventory tab and the helper tabs of the import sheet
     const rows=XLSX.utils.sheet_to_json(wb.Sheets[sn], {header:1, raw:false, defval:''});
     const rawRows=XLSX.utils.sheet_to_json(wb.Sheets[sn], {header:1, raw:true, defval:''});   // ids stored as numbers → full digits, never 3.8E+11
     if(rows.length<2) continue;
@@ -1242,8 +1248,8 @@ function parseOrders(arrayBuf){
       if(ono&&!orders[tid].orderNo) orders[tid].orderNo=ono;
       orders[tid].items.push({name:nm, variation, qty, invKey:keyOf(nm,variation)});
     }
-    const list=Object.values(orders);
-    if(list.length) platforms[sn]={name:sn, orders:list, orderCol:ci.order>=0?String(h[ci.order]):''};
+    const list=Object.values(orders); const pn=platformOfTab(sn);
+    if(list.length){ if(platforms[pn]) platforms[pn].orders=platforms[pn].orders.concat(list); else platforms[pn]={name:pn, orders:list, orderCol:ci.order>=0?String(h[ci.order]):''}; }
   }
   if(Object.keys(platforms).length===0) throw new Error('No order tabs found (need "tracking id" and "item name").');
   return platforms;
