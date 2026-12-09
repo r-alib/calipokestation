@@ -48,6 +48,9 @@ table.two tr.cont td{border-top:0} table.two tr.bad td.orig,table.two tr.bad td.
 .kv.click{cursor:pointer} .kv.click:hover{border-color:var(--accent)} .kv.on{border-color:var(--accent);background:#11211a;box-shadow:0 0 0 1px var(--accent) inset}
 table.two tr.warnrow td{background:#221d0d} table.two tr.warnrow td:first-child{box-shadow:inset 3px 0 0 var(--warn)} table.two tr.warnrow td.orig,table.two tr.warnrow td.orig2{background:#1c180c}
 .trk{cursor:text;border-bottom:1px dashed transparent} .trk:hover{border-bottom-color:var(--muted)}
+.lbplat{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+.lbp{display:flex;flex-direction:column;gap:1px;padding:7px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)} .lbp b{font-size:13.5px} .lbp b::before{content:"✓ ";color:var(--ok)} .lbp span{font-size:11.5px;color:var(--muted)}
+.lbp.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;background:#11211a}
 </style>
 </head>
 <body>
@@ -92,7 +95,7 @@ table.two tr.warnrow td{background:#221d0d} table.two tr.warnrow td:first-child{
        (read in the browser, nothing stored; "Send to Orders" writes days/{day}/{pid}/rows).
    Read-only: inventory sheet (names, variations, UPC = column E, qty = column G).
    ============================================================ */
-const BUILD='2026-12-08b';
+const BUILD='2026-12-09a';
 const INVENTORY_SHEET_ID='13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw';
 const DEFAULT_RULES_URL='https://docs.google.com/spreadsheets/d/1ubC3c480zV34fXsWxgZvXTxth-PGEb3g9hfKr8gKoAA/edit';
 const DEFAULT_TEMPLATE_URL='https://docs.google.com/spreadsheets/d/1zao37QlGKfcK9EpPWo84pr9KhhIY0xL2eVKPmDHZpkk/edit';
@@ -470,6 +473,8 @@ function openSettings(){ const draw=()=>{ const list=platList(true);
    Excel shortens long numbers ("9.40015E+21"); the full number is read from the label, and the label is tied to the
    order by the packing slip printed right after it (ShipStation layout). Every match is checked against the digits
    that survived in Excel. Nothing is guessed: a line without a readable label keeps an empty tracking id.
+   TCG Player is different: its labels have no packing slip and its report has no tracking column, so an order is
+   tied to a label by the buyer's name (the ZIP code and the street tell namesakes apart).
    ============================================================ */
 const LM=(()=>{
   const nrm=v=>String(v==null?'':v).trim().toLowerCase().replace(/\s+/g,' ');
@@ -509,28 +514,36 @@ const LM=(()=>{
     if(!carrier) carrier=find(/USPS/i)?'USPS':find(/FEDEX/i)?'FedEx':find(/\bUPS\b/)?'UPS':(/^9\d{21}$/.test(tracking)?'USPS':'');
     let name=null; const ship=find(/^SHIP$/i)||find(/^SHIP TO:?$/i);
     if(ship){ const c=its.filter(b=>b.x>ship.x+15&&b.y<=ship.y+6&&b.y>=ship.y-14).sort((a,b)=>b.y-a.y||a.x-b.x)[0]; if(c) name=c.s; }
-    return {kind:'label',tracking,carrier,name}; }
+    /* the address block of the recipient: the "CITY ST 12345" line closest above the tracking line, and the lines stacked on it */
+    let zip='', street='', toName='';
+    { const RE_CITY=/^(.+?)[ ,]+([A-Z]{2})[ ,]+(\d{5})(?:-\d{4})?$/; const floor=lbl?lbl.y:-1e9;
+      const city=its.filter(b=>b.y>floor&&RE_CITY.test(b.s.toUpperCase())).sort((a,b)=>a.y-b.y)[0];
+      if(city){ zip=RE_CITY.exec(city.s.toUpperCase())[3]; const col=its.filter(b=>b!==city&&Math.abs(b.x-city.x)<=4&&b.y>city.y).sort((a,b)=>a.y-b.y); const block=[]; let y=city.y;
+        for(const b of col){ if(b.y-y>18) break; block.push(b); y=b.y; }
+        if(block.length){ toName=block[block.length-1].s; street=block.slice(0,-1).map(b=>b.s).reverse().join(' '); } } }
+    return {kind:'label',tracking,carrier,name,to:toName,zip,street}; }
   async function readPdf(data,fileName,onProgress){ const doc=await pdfjsLib.getDocument({data,disableFontFace:true,isEvalSupported:false,useSystemFonts:false,verbosity:0}).promise; const pages=[];
     for(let p=1;p<=doc.numPages;p++){ const page=await doc.getPage(p); const tc=await page.getTextContent(); const info=parsePage(tc.items); info.file=fileName; info.page=p; pages.push(info); page.cleanup(); if(onProgress&&(p%5===0||p===doc.numPages)) await onProgress(p,doc.numPages); }
     try{ await doc.destroy(); }catch(e){} return pages; }
   /* a label page, then the slip page(s) after it; a page without text before a slip is a label saved as a picture */
   function buildLabels(pageLists){ const all=[]; let dup=0;
     pageLists.forEach(pages=>{ let cur=null; pages.forEach(pg=>{
-      if(pg.kind==='label'){ cur={tracking:pg.tracking,carrier:pg.carrier,name:pg.name,file:pg.file,page:pg.page,orders:[],skus:[],shipTo:null}; all.push(cur); }
+      if(pg.kind==='label'){ cur={tracking:pg.tracking,carrier:pg.carrier,name:pg.name,to:pg.to||'',zip:pg.zip||'',street:pg.street||'',file:pg.file,page:pg.page,orders:[],skus:[],shipTo:null}; all.push(cur); }
       else if(pg.kind==='blank'){ cur={tracking:null,image:true,file:pg.file,page:pg.page,orders:[],skus:[],shipTo:null}; all.push(cur); }
       else if(pg.kind==='slip'){ if(!cur){ cur={tracking:null,file:pg.file,page:pg.page,orders:[],skus:[],shipTo:null}; all.push(cur); } if(pg.order&&!cur.orders.includes(pg.order)) cur.orders.push(pg.order); if(pg.shipTo&&!cur.shipTo) cur.shipTo=pg.shipTo; cur.skus.push(...pg.skus); } }); });
     const seen={}, labels=[], pictures=[];
     all.forEach(l=>{ if(!l.tracking){ if(l.orders.length) pictures.push(l); return; } const s=seen[l.tracking]; if(s){ dup++; l.orders.forEach(o=>{ if(!s.orders.includes(o)) s.orders.push(o); }); return; } seen[l.tracking]=l; labels.push(l); });
-    return {labels,pictures,duplicates:dup}; }
+    return {labels,pictures,duplicates:dup,blanks:all.filter(l=>l.image&&!l.orders.length).length}; }
 
   /* ---- workbook: find the order tab and its columns ---- */
-  const FORMATS={walmart:{order:'order #',tracking:'tracking #',label:'Walmart'},bestbuy:{order:'order number',tracking:'tracking number',label:'Best Buy'}};
+  const FORMATS={walmart:{order:'order #',tracking:'tracking #',label:'Walmart'},bestbuy:{order:'order number',tracking:'tracking number',label:'Best Buy'},
+    tcg:{order:'order #',needs:['first name','last name','product name'],label:'TCG Player'}};      // no tracking column: matched by the buyer's name
   function findTable(sheets){ const seen=[];
     for(const sh of sheets){ const hi=sh.rows.findIndex(r=>r.filter(c=>String(c==null?'':c).trim()).length>=2); if(hi<0||hi>9){ seen.push(sh.name); continue; }
       const H={}; sh.rows[hi].forEach((c,i)=>{ const t=nrm(c); if(t&&H[t]==null) H[t]=i; });
-      for(const f in FORMATS) if(H[FORMATS[f].order]!=null&&H[FORMATS[f].tracking]!=null) return {format:f,name:sh.name,H,head:hi,rows:sh.rows};
+      for(const f in FORMATS){ const F=FORMATS[f]; if(H[F.order]!=null&&(F.tracking?H[F.tracking]!=null:F.needs.every(n=>H[n]!=null))) return {format:f,name:sh.name,H,head:hi,rows:sh.rows}; }
       seen.push(sh.name); }
-    const e=new Error('No tab with "Order #" + "Tracking #" (Walmart) or "Order number" + "Tracking number" (Best Buy) was found. Tabs checked: '+(seen.join(', ')||'none')+'.'); e.user=true; throw e; }
+    const e=new Error('No tab with "Order #" + "Tracking #" (Walmart), "Order number" + "Tracking number" (Best Buy) or "Order #" + "First Name" + "Last Name" + "Product Name" (TCG Player) was found. Tabs checked: '+(seen.join(', ')||'none')+'.'); e.user=true; throw e; }
   const isNum=v=>typeof v==='number'&&isFinite(v);
   const txt=v=>isNum(v)?(Number.isInteger(v)&&Math.abs(v)<1e21?v.toLocaleString('fullwide',{useGrouping:false}):String(v)):String(v==null?'':v).trim();
   const ref=l=>({tracking:l.tracking,name:l.name||l.shipTo||'',order:l.orders[0]||'',file:l.file,page:l.page});
@@ -581,18 +594,54 @@ const LM=(()=>{
       unused:lab.labels.filter(l=>!used[l.tracking]).map(ref),
       pictures:lab.pictures.map(l=>({order:l.orders[0]||'',name:l.shipTo||'',file:l.file,page:l.page,state:orders[l.orders[0]]?'missing':'absent'}))}; }
 
+  /* TCG Player: "Orders by Item" has one row per product of an order and no tracking; the labels are bare USPS labels.
+     Order ↔ label by the buyer's name (letters only, word order ignored: "Gonzalez, Mario" = "MARIO GONZALEZ").
+     Namesakes are told apart by ZIP code, then by the street number. One label is used for one buyer only. */
+  function matchTcg(T,lab){ const H=T.H, cO=H['order #'], cF=H['first name'], cL=H['last name'], cA=H['address 1'], cZ=H['postal code'], cI=H['product name'], cQ=H['order quantity'];
+    const nkey=v=>words(String(v||'').replace(/['’`.]/g,'')).sort().join(' '), z5=v=>{ const m=/\d{5}/.exec(txt(v)); return m?m[0]:''; }, num=v=>{ const m=/^\s*(\d+)/.exec(String(v||'')); return m?m[1]:''; };
+    const orders=[], byId={}, lines=[];
+    T.rows.forEach((r,i)=>{ if(i<=T.head) return; const id=txt(r[cO]); if(!id||/^grand total$/i.test(id)) return;
+      let o=byId[id]; if(!o){ const name=(txt(r[cF])+' '+txt(r[cL])).trim(); o=byId[id]={order:id,name,key:nkey(name),zip:cZ!=null?z5(r[cZ]):'',street:cA!=null?txt(r[cA]):'',lines:[]}; orders.push(o); }
+      const ln={row:i+1,order:id,item:cI!=null?txt(r[cI]):'',variation:'',qty:cQ!=null?txt(r[cQ]):'',tracking:'',why:''}; o.lines.push(ln); lines.push(ln); });
+    lab.labels.forEach(l=>{ if(l.to) l.name=l.to; l.key=nkey(l.name); });
+    const notes=[], used={}; const buyer=o=>o.key+'|'+o.zip;
+    /* candidates of every order */
+    orders.forEach(o=>{ let c=lab.labels.filter(l=>l.key&&l.key===o.key); o.how='name';
+      if(c.length>1&&o.zip){ const z=c.filter(l=>l.zip===o.zip); if(z.length) c=z; }
+      if(c.length>1&&num(o.street)){ const n=c.filter(l=>num(l.street)===num(o.street)); if(n.length) c=n; }
+      if(!c.length&&o.zip){ /* the name is written differently on the label: same ZIP + same street number + one shared name word */
+        const w=new Set(o.key.split(' ')); c=lab.labels.filter(l=>l.zip===o.zip&&num(l.street)&&num(l.street)===num(o.street)&&l.key.split(' ').some(x=>x.length>1&&w.has(x))); o.how='address'; }
+      o.cands=c; });
+    /* one label per buyer; several orders of the same buyer share the label when there is only one */
+    const groups={}; orders.forEach(o=>{ (groups[buyer(o)]=groups[buyer(o)]||[]).push(o); });
+    const claims={}; Object.values(groups).forEach(g=>{ g[0].cands.forEach(l=>{ (claims[l.tracking]=claims[l.tracking]||[]).push(g); }); });
+    /* two buyers with the same name want one label: the buyer whose ZIP code is on the label gets it */
+    lab.labels.forEach(l=>{ const cl=claims[l.tracking]; if(!cl||cl.length<2) return; const z=cl.filter(g=>g[0].zip&&g[0].zip===l.zip); if(z.length!==1) return;
+      cl.forEach(g=>{ if(g!==z[0]) g.forEach(o=>{ o.cands=o.cands.filter(c=>c!==l); }); }); claims[l.tracking]=z; });
+    Object.values(groups).forEach(g=>{ const c=g[0].cands;
+      if(c.length===1&&claims[c[0].tracking].length===1){ const l=c[0]; used[l.tracking]=1; g.forEach(o=>{ o.label=l; });
+        if(g.length>1) notes.push({t:'shared',name:g[0].name,tracking:l.tracking,n:g.length});
+        if(g[0].how==='address') notes.push({t:'byaddr',order:g[0].order,name:g[0].name,labelName:l.name,tracking:l.tracking});
+        else if(g[0].zip&&l.zip&&g[0].zip!==l.zip) notes.push({t:'zip',order:g[0].order,name:g[0].name,zip:g[0].zip,labelZip:l.zip,tracking:l.tracking}); }
+      else g.forEach(o=>{ o.fail=c.length?'samename':'noname'; }); });
+    const issues=[];
+    orders.forEach(o=>{ o.lines.forEach(ln=>{ ln.tracking=o.label?o.label.tracking:''; if(o.fail) ln.why=o.fail; });
+      if(o.fail) issues.push({rows:o.lines.map(l=>l.row),order:o.order,name:o.name,reason:o.fail,left:'',cands:o.cands.map(ref),pic:null}); });
+    return {lines,issues,notes,shipments:orders.length,matched:orders.filter(o=>o.label).length,byName:true,blanks:lab.blanks,
+      unused:lab.labels.filter(l=>!used[l.tracking]).map(ref), pictures:[]}; }
+
   /* sheets: [{name, rows:[[cell…]…]}] (cells as SheetJS gives them with raw:true); pageLists: results of readPdf */
   function match(sheets,pageLists){ const T=findTable(sheets); const lab=buildLabels(pageLists);
-    if(!lab.labels.length&&!lab.pictures.length){ const e=new Error('No labels were found in the PDFs. Check that these are the label files from ShipStation.'); e.user=true; throw e; }
-    const res=T.format==='walmart'?matchWalmart(T,lab):matchBestBuy(T,lab);
+    if(!lab.labels.length&&!lab.pictures.length){ const e=new Error('No labels were found in the PDFs. Check that these are the label files for this workbook'+(lab.blanks?' — '+lab.blanks+' page(s) have no text (labels saved as pictures cannot be read)':'')+'.'); e.user=true; throw e; }
+    const res=T.format==='walmart'?matchWalmart(T,lab):T.format==='tcg'?matchTcg(T,lab):matchBestBuy(T,lab);
     return Object.assign(res,{format:T.format,platform:FORMATS[T.format].label,tab:T.name,labels:lab.labels.length,duplicates:lab.duplicates}); }
-  return {readPdf,match,parseNum,agrees};
+  return {readPdf,match,parseNum,agrees,parsePage};
 })();
 
 /* ---------------- LABELS → ORDERS tab ---------------- */
 if(window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 const LB_COLS=['Tracking ID','Item Name','Variation','Quantity','Order Number'];
-const LB_WHY={nolabel:'no label for this order in the PDFs',mismatch:'the label number does not match the digits left in Excel',ambiguous:'several labels fit and the slip items do not tell them apart',picture:'the label is a picture — its number cannot be read'};
+const LB_WHY={noname:'no label with this buyer\'s name in the PDFs',samename:'several labels or several buyers have this name and the address does not tell them apart',nolabel:'no label for this order in the PDFs',mismatch:'the label number does not match the digits left in Excel',ambiguous:'several labels fit and the slip items do not tell them apart',picture:'the label is a picture — its number cannot be read'};
 let LB={xlsx:null,pdfs:[],busy:false,prog:'',pct:0,res:null,err:'',target:'',secs:0};
 const fsize=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';
 const rowRuns=rows=>{ const out=[]; let s=rows[0], p=rows[0]; for(let i=1;i<=rows.length;i++){ if(rows[i]===p+1){ p=rows[i]; continue; } out.push(s===p?String(s):s+'–'+p); s=p=rows[i]; } return out.join(', '); };
@@ -632,31 +681,36 @@ function lbSend(){ const res=LB.res, pid=LB.target, p=PLATFORMS[pid]; if(!p){ to
     '<div class="row" style="margin-top:16px">'+(cur.length?'<button class="btn primary" id="lsAdd" style="flex:1;padding:12px">Add to the '+cur.length+' line(s)</button><button class="btn warn" id="lsRep">Replace</button>':'<button class="btn primary" id="lsRep" style="flex:1;padding:12px">Send '+rows.length+' line(s)</button>')+'<button class="btn ghost" id="lsX">Cancel</button></div>');
   d.dataset.keep='1'; d.querySelector('#lsX').onclick=()=>{ closeModal(); render(); }; d.querySelector('#lsRep').onclick=()=>go('replace'); const a=d.querySelector('#lsAdd'); if(a) a.onclick=()=>go('add'); }
 function renderLabels(){ const body=$('#body'); const ready=LB.xlsx&&LB.pdfs.length; const files=(LB.xlsx?[LB.xlsx]:[]).concat(LB.pdfs);
-  let h='<div class="card"><div class="row"><h2 style="margin:0;font-family:var(--disp)">Labels → Orders</h2><span class="mini">Restores the full tracking numbers Excel shortened in a Walmart or Best Buy Daily Shipment workbook, using the label PDFs, and builds the order lines for the Orders tab.</span></div>'+
+  let h='<div class="card"><div class="row"><h2 style="margin:0;font-family:var(--disp)">Labels → Orders</h2><span class="mini">Builds the order lines with full tracking ids from a Daily Shipment workbook and its label PDFs.</span></div>'+
+    '<div class="lbplat"><span class="mini" style="align-self:center"><b>Works for</b></span>'+[['Walmart','label + packing slip → order number','walmart'],['Best Buy','label + packing slip → order number','bestbuy'],['TCG Player','bare label → buyer name + ZIP','tcg']].map(p=>'<div class="lbp'+(LB.res&&LB.res.format===p[2]?' on':'')+'"><b>'+p[0]+'</b><span>'+p[1]+'</span></div>').join('')+'<span class="mini" style="align-self:center">The platform is recognised from the workbook. Other platforms: load the sales report on the Orders tab.</span></div>'+
     '<div class="dropz" id="lbDrop"><div class="row"><b>Drop the Daily Shipment .xlsx and the label PDFs here</b><span class="mini">one workbook · every label PDF for it (several are fine) · read in this browser, nothing is uploaded</span><div class="spacer"></div><button class="btn" id="lbPick" '+(LB.busy?'disabled':'')+'>Choose files</button><button class="btn danger" id="lbClear" '+(LB.busy||!(files.length||LB.res||LB.err)?'disabled':'')+' title="Remove the files and the result to start with new files">✕ Clear</button><input type="file" id="lbFile" multiple accept=".xlsx,.pdf" class="hide"></div>'+
     (files.length?'<div class="flist">'+files.map((f,i)=>'<div class="frow"><span class="badge '+(f===LB.xlsx?'ok':'info')+'">'+(f===LB.xlsx?'XLSX':'PDF')+'</span><span class="fname">'+esc(f.name)+'</span><span class="mini">'+fsize(f.size)+'</span><button class="btn sm ghost" data-rm="'+i+'" '+(LB.busy?'disabled':'')+' title="Remove">✕</button></div>').join('')+'</div>':'')+'</div>'+
     '<div class="row" style="margin-top:12px"><button class="btn primary" id="lbGo" '+(ready&&!LB.busy?'':'disabled')+'>'+(LB.res?'⟳ Match again':'▶ Match labels')+'</button><span class="mini">'+(LB.busy?'':ready?'Ready: 1 workbook, '+LB.pdfs.length+' PDF.':!LB.xlsx&&!LB.pdfs.length?'Add one .xlsx and at least one PDF.':!LB.xlsx?'Add the .xlsx workbook.':'Add at least one label PDF.')+'</span>'+
     (LB.busy?'<div class="pbar"><i id="lbProgB" style="width:'+LB.pct+'%"></i></div><span class="mini" id="lbProgT">'+esc(LB.prog)+'</span>':'')+'</div>'+
     (LB.err?'<div class="note err">'+esc(LB.err)+'</div>':'')+
-    '<p class="mini" style="margin:12px 0 0">Each label must be followed by its packing slip in the PDF, the way ShipStation prints them. Every number is checked against the digits that survived in Excel; a line without a readable label keeps an empty tracking id and is never guessed. Canceled Best Buy lines are left out.</p></div>';
+    '<p class="mini" style="margin:12px 0 0"><b>Walmart, Best Buy:</b> each label must be followed by its packing slip in the PDF, the way ShipStation prints them; every number is checked against the digits that survived in Excel. Canceled Best Buy lines are left out. <b>TCG Player:</b> the workbook tab with Order #, First Name, Last Name and Product Name (“Orders by Item”) and the plain USPS labels; an order gets the label with the same buyer name, and the ZIP code and street number tell namesakes apart. A line without a readable label keeps an empty tracking id and is never guessed.</p></div>';
   const res=LB.res;
   if(res){ const bad=res.lines.filter(l=>!l.tracking), units=res.lines.reduce((a,l)=>a+int(l.qty),0); const whyOf={}; res.issues.forEach(u=>{ whyOf[u.order]=u; });
     const byReason={}; res.issues.forEach(u=>{ (byReason[u.reason]=byReason[u.reason]||[]).push(u); }); const more=(arr,n,f)=>arr.slice(0,n).map(f).join(' · ')+(arr.length>n?' · +'+(arr.length-n)+' more':'');
-    const N=res.notes, kept=N.filter(n=>n.t==='kept'), bysku=N.filter(n=>n.t==='bysku'||n.t==='byelim'), canc=N.filter(n=>n.t==='canceled'), names=N.filter(n=>n.t==='name');
-    h+='<div class="card"><div class="row"><div class="kvs"><div class="kv"><div class="n">'+esc(res.platform)+'</div><div class="l">tab '+esc(res.tab)+'</div></div><div class="kv"><div class="n">'+res.lines.length+'</div><div class="l">lines</div></div><div class="kv '+(res.matched===res.shipments?'ok':'')+'"><div class="n">'+res.matched+' / '+res.shipments+'</div><div class="l">shipments matched</div></div><div class="kv"><div class="n">'+res.labels+'</div><div class="l">labels read</div></div><div class="kv"><div class="n">'+fmt(units)+'</div><div class="l">units</div></div><div class="kv '+(bad.length?'err':'ok')+'"><div class="n">'+bad.length+'</div><div class="l">lines without tracking</div></div></div><div class="spacer"></div>'+
+    const N=res.notes, shared=N.filter(n=>n.t==='shared'), byaddr=N.filter(n=>n.t==='byaddr'), zips=N.filter(n=>n.t==='zip'), kept=N.filter(n=>n.t==='kept'), bysku=N.filter(n=>n.t==='bysku'||n.t==='byelim'), canc=N.filter(n=>n.t==='canceled'), names=N.filter(n=>n.t==='name');
+    h+='<div class="card"><div class="row"><div class="kvs"><div class="kv"><div class="n">'+esc(res.platform)+'</div><div class="l">tab '+esc(res.tab)+'</div></div><div class="kv"><div class="n">'+res.lines.length+'</div><div class="l">lines</div></div><div class="kv '+(res.matched===res.shipments?'ok':'')+'"><div class="n">'+res.matched+' / '+res.shipments+'</div><div class="l">'+(res.byName?'orders':'shipments')+' matched</div></div><div class="kv"><div class="n">'+res.labels+'</div><div class="l">labels read</div></div><div class="kv"><div class="n">'+fmt(units)+'</div><div class="l">units</div></div><div class="kv '+(bad.length?'err':'ok')+'"><div class="n">'+bad.length+'</div><div class="l">lines without tracking</div></div></div><div class="spacer"></div>'+
       '<select class="sel" id="lbTarget" title="Platform on the Orders tab"><option value="">— platform —</option>'+platList(true).map(p=>'<option value="'+p.id+'"'+(p.id===LB.target?' selected':'')+'>'+esc(p.name)+(p.hidden?' (hidden)':'')+'</option>').join('')+'</select><button class="btn primary" id="lbSend">➜ Send to Orders · '+esc(usDate(DAY))+'</button><button class="btn" id="lbCopy">📋 Copy table</button><button class="btn" id="lbXlsx">⬇ .xlsx</button></div>'+
-      (res.issues.length?'<div class="note err">✗ '+res.issues.length+' of '+res.shipments+' shipment(s) have no tracking id — the lines are highlighted below.'+Object.keys(byReason).map(k=>'<div style="margin-top:6px"><b>'+byReason[k].length+'</b> — '+esc(LB_WHY[k])+(k==='nolabel'&&byReason[k].length>1?' (a label file is probably missing)':'')+': workbook row(s) '+esc(rowRuns(byReason[k].reduce((a,u)=>a.concat(u.rows),[]).sort((a,b)=>a-b)))+'</div>').join('')+'</div>'
+      (res.issues.length?'<div class="note err">✗ '+res.issues.length+' of '+res.shipments+' shipment(s) have no tracking id — the lines are highlighted below.'+Object.keys(byReason).map(k=>'<div style="margin-top:6px"><b>'+byReason[k].length+'</b> — '+esc(LB_WHY[k])+((k==='nolabel'||k==='noname')&&byReason[k].length>1?' (a label file is probably missing)':'')+': workbook row(s) '+esc(rowRuns(byReason[k].reduce((a,u)=>a.concat(u.rows),[]).sort((a,b)=>a-b)))+'</div>').join('')+'</div>'
         :'<div class="note" style="border-color:#2a4a36;background:#11211a;color:var(--ok)">✓ All '+res.shipments+' shipment(s) have a full tracking id'+(!res.unused.length&&res.labels===res.shipments?' — '+res.labels+' label(s), matched one to one.':'.')+' Done in '+LB.secs+' s.</div>')+
-      (res.unused.length?'<div class="note warn"><b>'+res.unused.length+' label(s) with no line in the workbook</b> (the order is in the PDFs but not in the .xlsx): '+more(res.unused,25,u=>esc(u.name)+' · '+esc(u.order)+' · <span class="mono">'+esc(u.tracking)+'</span> <span class="mini">('+esc(u.file)+', p. '+u.page+')</span>')+'</div>':'')+
+      (res.unused.length?'<div class="note warn"><b>'+res.unused.length+' label(s) with no line in the workbook</b> ('+(res.byName?'no order with this buyer name in the .xlsx':'the order is in the PDFs but not in the .xlsx')+'): '+more(res.unused,25,u=>esc(u.name)+(u.order?' · '+esc(u.order):'')+' · <span class="mono">'+esc(u.tracking)+'</span> <span class="mini">('+esc(u.file)+', p. '+u.page+')</span>')+'</div>':'')+
       (res.pictures.length?'<div class="note warn"><b>'+res.pictures.length+' label(s) saved as pictures</b> (no text on the label page; the order comes from the slip after it): '+more(res.pictures,25,u=>esc(u.name)+' · '+esc(u.order)+' <span class="mini">('+esc(u.file)+', p. '+u.page+')</span> — '+(u.state==='kept'?'tracking kept as it is in the workbook':u.state==='missing'?'<b>this line has no tracking id</b>':'order is not in the workbook'))+'</div>':'')+
-      (kept.length||bysku.length||canc.length||names.length||res.duplicates?'<div class="note">'+[
+      (res.blanks&&res.byName?'<div class="note warn"><b>'+res.blanks+' page(s) have no text</b> — a label saved as a picture cannot be read, its order stays without a tracking id.</div>':'')+
+      (kept.length||bysku.length||canc.length||names.length||shared.length||byaddr.length||zips.length||res.duplicates?'<div class="note">'+[
+        shared.length?'<b>'+shared.length+'</b> buyer(s) have several orders and one label — the orders share its tracking id: '+more(shared,10,n=>esc(n.name)+' ('+n.n+' orders) → <span class="mono">'+esc(n.tracking)+'</span>'):'',
+        byaddr.length?'<b>'+byaddr.length+'</b> order(s) matched by ZIP code and street number because the name is written differently on the label — check them: '+more(byaddr,10,n=>esc(n.name)+' ≈ '+esc(n.labelName)+' → <span class="mono">'+esc(n.tracking)+'</span>'):'',
+        zips.length?'<b>'+zips.length+'</b> order(s) matched by name although the ZIP code on the label is different — check them: '+more(zips,10,n=>esc(n.name)+' · '+esc(n.zip)+' ≠ '+esc(n.labelZip)):'',
         kept.length?'<b>'+kept.length+'</b> tracking id(s) were already complete and kept as is: '+more(kept,10,n=>esc(n.name)+' <span class="mono">'+esc(n.tracking)+'</span>'):'',
         bysku.length?'<b>'+bysku.length+'</b> parcel(s) of split orders told apart by the slip items: '+more(bysku,10,n=>esc(n.name)+(n.sku?' · item '+esc(n.sku):'')+' → <span class="mono">'+esc(n.tracking)+'</span>'):'',
         canc.length?'<b>'+canc.length+'</b> canceled line(s) left out: '+more(canc,10,n=>esc(n.name)+' · '+esc(n.order)+' (row '+n.row+')'):'',
         names.length?'<b>'+names.length+'</b> recipient name(s) differ from the label (matched by order number anyway): '+more(names,10,n=>esc(n.name)+' ≠ '+esc(n.labelName)):'',
         res.duplicates?'<b>'+res.duplicates+'</b> label page(s) are repeat prints of labels already counted.':''].filter(Boolean).join('<br>')+'</div>':'')+
       '<div class="tscroll" style="margin-top:12px"><table><thead><tr><th>#</th>'+LB_COLS.map((c,i)=>'<th'+(i===3?' class="num"':'')+'>'+c+'</th>').join('')+'</tr></thead><tbody>'+
-      res.lines.map((l,i)=>{ const u=l.tracking?null:whyOf[l.order]; return '<tr class="'+(l.tracking?'':'bad')+'"><td class="mini">'+(i+1)+'</td><td class="mono">'+(l.tracking?esc(l.tracking):'<span style="color:var(--err);font-family:var(--body);font-size:13px">'+esc(LB_WHY[l.why]||'no tracking id')+'</span>'+(u&&u.left?'<div class="mini">left in Excel: '+esc(u.left)+'</div>':'')+(u&&u.cands.length?'<div class="mini">labels of this order: '+u.cands.map(c=>esc(c.tracking)).join(', ')+'</div>':''))+'</td><td>'+esc(l.item)+'</td><td>'+esc(l.variation)+'</td><td class="num mono">'+esc(l.qty)+'</td><td class="mono">'+esc(l.order)+'</td></tr>'; }).join('')+'</tbody></table></div>'+
+      res.lines.map((l,i)=>{ const u=l.tracking?null:whyOf[l.order]; return '<tr class="'+(l.tracking?'':'bad')+'"><td class="mini">'+(i+1)+'</td><td class="mono">'+(l.tracking?esc(l.tracking):'<span style="color:var(--err);font-family:var(--body);font-size:13px">'+esc(LB_WHY[l.why]||'no tracking id')+'</span>'+(u&&u.left?'<div class="mini">left in Excel: '+esc(u.left)+'</div>':'')+(u&&u.cands.length?'<div class="mini">'+(res.byName?'labels with this name: ':'labels of this order: ')+u.cands.map(c=>esc(c.tracking)).join(', ')+'</div>':''))+'</td><td>'+esc(l.item)+'</td><td>'+esc(l.variation)+'</td><td class="num mono">'+esc(l.qty)+'</td><td class="mono">'+esc(l.order)+'</td></tr>'; }).join('')+'</tbody></table></div>'+
       '<p class="mini" style="margin-top:8px"><b>Send to Orders</b> puts these lines into the chosen platform for the shift day in the header, exactly as if their report was loaded there; rules are applied on the Orders tab. <b>Copy table</b> copies the five columns without the header.</p></div>'; }
   body.innerHTML=h;
   const fi=$('#lbFile'); $('#lbPick').onclick=()=>fi.click(); $('#lbClear').onclick=()=>{ if(LB.busy) return; LB={xlsx:null,pdfs:[],busy:false,prog:'',pct:0,res:null,err:'',target:'',secs:0}; renderLabels(); }; fi.onchange=()=>{ lbAdd(fi.files); };
