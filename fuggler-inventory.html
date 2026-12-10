@@ -468,6 +468,13 @@ td.num,th.num{text-align:right; font-family:var(--mono)}
 .guidechips:empty{display:none}
 .fchip{display:inline-flex; align-items:center; gap:7px; background:var(--panel2); border:1px solid var(--line); color:var(--ink); border-radius:99px; padding:6px 13px; font-size:13px; font-weight:500}
 .fchip:hover{border-color:var(--err); color:var(--err)}
+.cfgbg{position:fixed; inset:0; z-index:9000; background:rgba(0,0,0,.62); display:grid; place-items:center; padding:14px}
+.cfgbox{background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:20px 22px; width:100%; max-width:820px; max-height:92vh; overflow:auto}
+.cfgbox h2{margin:0 0 4px} .cfgbox h3{margin:16px 0 6px; font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted)}
+.cfgchips{display:flex; flex-wrap:wrap; gap:6px; max-height:168px; overflow:auto}
+.cfgc{font:inherit; font-size:13px; padding:5px 11px; border-radius:99px; border:1px solid var(--line); background:var(--panel2); color:var(--muted); cursor:pointer}
+.cfgc.on{border-color:var(--accent); color:var(--ink); background:#11211a} .cfgc small{opacity:.7}
+.cfgsug{border:1px solid var(--line); border-radius:10px; margin-top:6px; max-height:200px; overflow:auto} .cfgsug button{display:block; width:100%; text-align:left; font:inherit; font-size:13.5px; padding:8px 12px; background:none; border:0; border-bottom:1px solid var(--line); color:var(--ink); cursor:pointer} .cfgsug button:hover{background:var(--panel2)}
 .seg.gt{display:inline-flex; gap:4px; background:var(--panel2); border:1px solid var(--border); border-radius:12px; padding:4px}
 .seg.gt button{background:none; border:0; border-radius:9px; padding:8px 14px; font-weight:600; color:var(--muted); font-size:14px}
 .seg.gt button.on{background:var(--raised); color:var(--ink)}
@@ -770,6 +777,7 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
       <h1 style="margin:0">🧸 Fuggler Inventory</h1>
       <div class="spacer"></div>
       <span class="sub" id="fgUpd" style="font-size:12.5px" title="When the quantities were last read">—</span>
+      <button class="btn ghost hide" id="fgCfg" title="Admin: which brands, types, series and single products this list shows">⚙ What is shown</button>
       <button class="btn" id="fgRefresh" title="Read Daily SOH and the confirmed units again now">↻ Update</button>
       <div class="pill" id="fgSoh" title="The day of Daily SOH the quantities come from">Daily SOH —</div>
       <div class="pill" id="fgCount">—</div>
@@ -781,6 +789,7 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
         <button class="btn primary" id="fgCam" title="Scan with the phone camera">📷 Camera</button>
         <button class="btn ghost" id="fgClear">✕ Clear</button></div>
       <div class="guidefilters" id="fgFilters">
+        <select id="fgType"></select>
         <select id="fgBrand"></select>
         <select id="fgSeries"></select>
       </div>
@@ -826,12 +835,19 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
    The Station main page opens this page in the background at those times (?bg=1) so the
    published copy stays fresh even when nobody has Fuggler Inventory open.
    ============================================================ */
-const BUILD='2026-12-10a · 🔒 held: units set aside for the games of the DollDrop Surprise Set room';
+const BUILD='2026-12-10b · ⚙ What is shown: an admin chooses the brands, types, series and single products of this list';
 const INVENTORY_SHEET_ID='13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw';
 const DSOH_SHEET_ID='1keeoQrnw2jemRXxLq8iEp4UixyqvUdV4QrBFc7Mp5bE';
 const DB_URL='https://calipoke-packstation-default-rtdb.firebaseio.com';
 const PUB_PATH='fuggler/pub', CFG_PATH='fuggler/cfg', COST_PATH='avgcost/pub', COST_PATH_OLD='costs/latest_avg_cost', COUNT_PATH='packstation/stockCount';
-const BRANDS=/fuggler|squishy/i;
+const BRANDS=/fuggler|squishy/i;            // what the list showed before ⚙ What is shown existed — still the rule until an admin saves one
+/* ⚙ What is shown (fuggler/cfg/show, written by admins): a product is in the list when its brand, its type or its series is ticked,
+   or it was added by name; a product in “never show” stays out whatever else matches. */
+let SHOW=null, LAST_CAT=null;
+const listOf=x=>Array.isArray(x)?x:(x&&typeof x==='object'?Object.keys(x).map(k=>x[k]):[]);
+const inList=(list,v)=>!!v&&listOf(list).some(x=>norm(x)===norm(v));
+function isShown(rows,cfg){ if(!cfg||!cfg.set) return rows.some(r=>BRANDS.test(r.brand)); const n=rows[0].name; if(inList(cfg.hide,n)) return false; if(inList(cfg.names,n)) return true;
+  return rows.some(r=>inList(cfg.brands,r.brand)||inList(cfg.types,r.type)||inList(cfg.series,r.series)); }
 const SLOTS=[9,15,17];
 const STATION_URL='./index.html';
 const QS=new URLSearchParams(location.search); const BG=QS.get('bg')==='1';
@@ -853,7 +869,7 @@ let MODE='';            // 'staff' | 'guest'
 let SNAP=null;          // the list that is shown: {v,at,by,soh:{date,tab},costAt,items:[{n,img,brand,series,bc,q,cost,conf:[{v,q,img}]}],pending:[{n,img}]}
 let GUEST_PW='';        // guest: the password typed on this device (kept for the browser session only)
 let busy=false, lastErr='';
-let F={name:'',brand:'',series:''}, TAB='items';
+let F={name:'',brand:'',series:'',type:''}, TAB='items';
 const LS_SNAP='fug.snap.v1', SS_PW='fug.guest.pw';
 
 /* ---------------- refresh schedule ---------------- */
@@ -883,7 +899,7 @@ async function loadCatalog(){
     const h=rows[0]; const ci={}; for(const k in COL) ci[k]=pickCol(h,k);
     if(pending){ if(ci.name<0) ci.name=0; if(ci.image<0||ci.image===ci.name) ci.image=ci.name===0?1:0; }      // Pending: two columns — name and picture
     if(ci.name<0) return; const g=(row,k)=>ci[k]>=0?String(row[ci[k]]??'').trim():'';
-    for(let i=1;i<rows.length;i++){ const row=rows[i]; const nm=g(row,'name'); if(!nm) continue; bucket.push({name:nm,variation:g(row,'variation'),barcode:g(row,'barcode'),image:g(row,'image'),brand:g(row,'brand'),series:g(row,'series')}); } };
+    for(let i=1;i<rows.length;i++){ const row=rows[i]; const nm=g(row,'name'); if(!nm) continue; bucket.push({name:nm,variation:g(row,'variation'),barcode:g(row,'barcode'),image:g(row,'image'),brand:g(row,'brand'),series:g(row,'series'),type:pending?'':g(row,'type')}); } };
   for(const sn of wb.SheetNames){ const n=norm(sn); if(n.includes('pending')) grab(sn,out.pending,true); else if(['inventory','stock','catalog'].includes(n)||n.includes('inventory')||n.includes('catalog')) grab(sn,out.main,false); else if(!fallback) fallback=sn; }
   if(!out.main.length&&fallback) grab(fallback,out.main,false);
   if(!out.main.length) throw new Error('no Inventory tab found in the inventory workbook');
@@ -924,9 +940,10 @@ async function buildSnap(prev){
   /* avg cost: admins read the cost table; everyone else keeps what the last admin build published */
   let costMap=null, costAt=0;
   try{ const c=await loadCosts(); costMap=c.map; costAt=c.at; }catch(e){ if(prev&&prev.items){ costMap={}; prev.items.forEach(it=>{ if(it.cost!=null) costMap[norm(it.n)]=it.cost; }); costAt=prev.costAt||0; } }
+  LAST_CAT=cat; try{ SHOW=(await CPAuth.db.ref(CFG_PATH+'/show').once('value')).val()||null; }catch(e){ console.warn('what is shown',e); }
   const groups=new Map(); cat.main.forEach(r=>{ const k=norm(r.name); (groups.get(k)||groups.set(k,[]).get(k)).push(r); });
   const items=[];
-  for(const [k,rows] of groups){ if(!rows.some(r=>BRANDS.test(r.brand))) continue;
+  for(const [k,rows] of groups){ if(!isShown(rows,SHOW)) continue;
     const head=rows.find(r=>!norm(r.variation)||norm(r.variation)==='default')||rows[0]; const anyImg=(rows.find(r=>r.image)||{}).image||'';
     const label={}, vimg={}; rows.forEach(r=>{ const vk=clean(r.variation); if(vk){ label[vk]=r.variation; if(r.image) vimg[vk]=r.image; } });
     const cv=(conf&&conf.get(clean(head.name)))||{}; const cl=[];
@@ -934,7 +951,7 @@ async function buildSnap(prev){
     cl.sort((a,b)=>String(a.v).localeCompare(String(b.v),undefined,{numeric:true}));
     const bc=[...new Set(rows.flatMap(r=>barcodesOf(r.barcode)))];
     const q=(k in soh.items)?soh.items[k]:null;
-    items.push({n:head.name,img:head.image||anyImg,brand:(rows.find(r=>BRANDS.test(r.brand))||head).brand,series:head.series||(rows.find(r=>r.series)||{}).series||'',bc,q,cost:costMap&&costMap[k]!=null?costMap[k]:null,conf:cl,held:heldMap[clean(head.name)]||0}); }
+    items.push({n:head.name,img:head.image||anyImg,brand:head.brand||(rows.find(r=>r.brand)||{}).brand||'',type:head.type||(rows.find(r=>r.type)||{}).type||'',series:head.series||(rows.find(r=>r.series)||{}).series||'',bc,q,cost:costMap&&costMap[k]!=null?costMap[k]:null,conf:cl,held:heldMap[clean(head.name)]||0}); }
   items.sort((a,b)=>a.n.localeCompare(b.n));
   const seen=new Set(); const pending=cat.pending.filter(p=>{ const k=norm(p.name); if(seen.has(k)) return false; seen.add(k); return true; }).map(p=>({n:p.name,img:/^https?:/i.test(p.image)?p.image:''}));
   return {v:1,at:Date.now(),by:(CPAuth.user&&CPAuth.user.name)||'',soh:{date:soh.date,tab:soh.tab},costAt,confOk:!!conf,items,pending}; }
@@ -962,11 +979,11 @@ function paintHead(){ const u=$('#fgUpd'); if(u) u.textContent=busy?'reading…'
   const b=$('#fgRefresh'); if(b) b.disabled=busy;
   const s=$('#fgSoh'); if(s){ if(SNAP&&SNAP.soh&&SNAP.soh.date){ const d=new Date(SNAP.soh.date+'T12:00:00'); s.textContent='Daily SOH · '+d.toLocaleDateString('en-US',{month:'short',day:'numeric'}); } else s.textContent='Daily SOH —'; } }
 function distinct(field){ const s=new Set(); ((SNAP&&SNAP.items)||[]).forEach(it=>{ const v=(it[field]||'').trim(); if(v) s.add(v); }); return [...s].sort((a,b)=>a.localeCompare(b)); }
-function buildFilters(){ [['fgBrand','brand','Brand'],['fgSeries','series','Series']].forEach(([id,f,lbl])=>{ const sel=$('#'+id); const cur=F[f]; sel.innerHTML='<option value="">'+lbl+' — all</option>'+distinct(f).map(v=>'<option value="'+esc(v)+'"'+(norm(v)===norm(cur)?' selected':'')+'>'+esc(v)+'</option>').join(''); }); }
-function renderChips(){ let h=''; [['brand','Brand'],['series','Series']].forEach(([f,l])=>{ if(F[f]) h+='<button class="fchip" data-fclear="'+f+'">'+l+': '+esc(F[f])+' ✕</button>'; }); if(F.name) h+='<button class="fchip" data-fclear="name">'+(TAB==='items'?'Name':'Search')+': '+esc(F.name)+' ✕</button>';
+function buildFilters(){ [['fgType','type','Type'],['fgBrand','brand','Brand'],['fgSeries','series','Series']].forEach(([id,f,lbl])=>{ const sel=$('#'+id); const cur=F[f]; if(id==='fgType') sel.classList.toggle('hide',distinct('type').length<2); sel.innerHTML='<option value="">'+lbl+' — all</option>'+distinct(f).map(v=>'<option value="'+esc(v)+'"'+(norm(v)===norm(cur)?' selected':'')+'>'+esc(v)+'</option>').join(''); }); }
+function renderChips(){ let h=''; [['type','Type'],['brand','Brand'],['series','Series']].forEach(([f,l])=>{ if(F[f]) h+='<button class="fchip" data-fclear="'+f+'">'+l+': '+esc(F[f])+' ✕</button>'; }); if(F.name) h+='<button class="fchip" data-fclear="name">'+(TAB==='items'?'Name':'Search')+': '+esc(F.name)+' ✕</button>';
   $('#fgChips').innerHTML=h; $$('#fgChips [data-fclear]').forEach(b=>b.onclick=()=>{ const f=b.dataset.fclear; F[f]=''; if(f==='name') $('#fgName').value=''; buildFilters(); render(); }); }
 const im=(src,alt,cls)=>'<img class="'+(cls||'thumb pkimg')+'" src="'+esc(src||PLACEHOLDER)+'" loading="lazy" onerror="this.onerror=null;this.src=\''+PLACEHOLDER+'\'" alt="'+esc(alt||'')+'">';
-function matchItem(it,q){ if(F.brand&&norm(it.brand)!==norm(F.brand)) return 0; if(F.series&&norm(it.series)!==norm(F.series)) return 0; if(!q) return 1;
+function matchItem(it,q){ if(F.type&&norm(it.type)!==norm(F.type)) return 0; if(F.brand&&norm(it.brand)!==norm(F.brand)) return 0; if(F.series&&norm(it.series)!==norm(F.series)) return 0; if(!q) return 1;
   if((it.bc||[]).includes(q)) return 2; return (norm(it.n).includes(q)||(it.conf||[]).some(c=>norm(c.v).includes(q))||(it.bc||[]).some(b=>b.includes(q)))?1:0; }
 function render(){ paintHead(); $$('#fgTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===TAB));
   $('#fgFilters').classList.toggle('hide',TAB==='soon'); $('#fgCam').classList.toggle('hide',TAB!=='items');
@@ -992,7 +1009,7 @@ function render(){ paintHead(); $$('#fgTabs button').forEach(b=>b.classList.togg
       area.innerHTML=h+'</div>'; }
     note.innerHTML='<b>qty</b> — Total EOD SOH of the latest day in Daily SOH'+(SNAP.soh&&SNAP.soh.date?' ('+esc(SNAP.soh.date)+')':'')+', minus the confirmed units. <b>Confirmed</b> — units counted in the system by variation. <b>🔒 held for games</b> — part of qty that is already set aside for a DollDrop stream.'+(SNAP.confOk===false?' <span style="color:var(--warn)">The confirmed units could not be read this time.</span>':'')+(SNAP.costAt?' Avg cost as of '+esc(fmtWhen(SNAP.costAt))+'.':'');
   } else if(TAB==='conf'){
-    const rows=[]; SNAP.items.forEach(it=>{ if(F.brand&&norm(it.brand)!==norm(F.brand)) return; if(F.series&&norm(it.series)!==norm(F.series)) return; (it.conf||[]).forEach(c=>{ if(q&&!(norm(it.n).includes(q)||norm(c.v).includes(q))) return; rows.push({n:it.n,v:c.v,q:c.q,img:c.img||it.img}); }); });
+    const rows=[]; SNAP.items.forEach(it=>{ if(F.type&&norm(it.type)!==norm(F.type)) return; if(F.brand&&norm(it.brand)!==norm(F.brand)) return; if(F.series&&norm(it.series)!==norm(F.series)) return; (it.conf||[]).forEach(c=>{ if(q&&!(norm(it.n).includes(q)||norm(c.v).includes(q))) return; rows.push({n:it.n,v:c.v,q:c.q,img:c.img||it.img}); }); });
     const units=rows.reduce((a,r)=>a+r.q,0); $('#fgCount').textContent=rows.length+' variation'+(rows.length===1?'':'s')+' · '+fmtN(units)+' units';
     area.innerHTML=rows.length?'<div class="fgrid">'+rows.map(r=>'<div class="fgcard">'+im(r.img,r.v,'fgimg')+'<div class="fn">'+esc(r.n)+'</div><div class="fv">'+esc(r.v)+'</div><div class="fq"><span>confirmed</span><b>'+fmtN(r.q)+'</b></div></div>').join('')+'</div>':'<div class="empty">'+(q||F.brand||F.series?'Nothing matches the current filters.':'No confirmed units right now.')+'</div>';
     note.innerHTML='<b>Confirmed</b> — units counted in the system by variation (not Default, not a Case, not “N pc” / “N pack”). Variations with nothing in stock are not shown.';
@@ -1014,10 +1031,41 @@ async function tryGuest(pw,silent){ const b=$('#fgGo'); b.disabled=true; const e
   b.disabled=false; }
 function enterGuest(){ MODE='guest'; $('#meName').textContent='Guest'; let pw=''; try{ pw=sessionStorage.getItem(SS_PW)||''; }catch(e){} if(pw) tryGuest(pw,true); else showGate(''); }
 
+/* ---------------- ⚙ What is shown (admins) ---------------- */
+async function openShowCfg(){ if(!(CPAuth.user&&CPAuth.user.role==='admin')) return; const btn=$('#fgCfg'); btn.disabled=true;
+  let cat=LAST_CAT, cur=null; try{ if(!cat) cat=LAST_CAT=await loadCatalog(); cur=(await CPAuth.db.ref(CFG_PATH+'/show').once('value')).val()||null; }catch(e){ btn.disabled=false; toast('Could not read the inventory workbook: '+(e.message||e),'err',5000); return; } btn.disabled=false;
+  const groups=new Map(); cat.main.forEach(r=>{ const k=norm(r.name); (groups.get(k)||groups.set(k,[]).get(k)).push(r); }); const G=[...groups.values()];
+  const count=f=>{ const m=new Map(); G.forEach(rows=>{ const seen=new Set(); rows.forEach(r=>{ const v=(r[f]||'').trim(); if(v&&!seen.has(norm(v))){ seen.add(norm(v)); const e=m.get(norm(v))||{v,n:0}; e.n++; m.set(norm(v),e); } }); }); return [...m.values()].sort((a,b)=>a.v.localeCompare(b.v)); };
+  const opts={brands:count('brand'),types:count('type'),series:count('series')};
+  const st={brands:new Set(),types:new Set(),series:new Set(),names:[],hide:[]};
+  if(cur&&cur.set){ ['brands','types','series'].forEach(f=>listOf(cur[f]).forEach(v=>st[f].add(norm(v)))); st.names=listOf(cur.names).slice(); st.hide=listOf(cur.hide).slice(); }
+  else opts.brands.forEach(o=>{ if(BRANDS.test(o.v)) st.brands.add(norm(o.v)); });                 /* first time: what the list shows today */
+  const rule=()=>({set:true,brands:opts.brands.filter(o=>st.brands.has(norm(o.v))).map(o=>o.v),types:opts.types.filter(o=>st.types.has(norm(o.v))).map(o=>o.v),series:opts.series.filter(o=>st.series.has(norm(o.v))).map(o=>o.v),names:st.names,hide:st.hide});
+  const bg=document.createElement('div'); bg.className='cfgbg';
+  bg.innerHTML='<div class="cfgbox"><h2>⚙ What this list shows</h2><div class="sub" style="font-size:13px">A product is shown when its <b>brand</b>, its <b>type</b> or its <b>series</b> is ticked, or when it is added by name. “Never show” wins over everything. Guests see the same list after the next update.</div>'+
+    '<h3>Brands</h3><div class="cfgchips" data-f="brands"></div><h3>Types</h3><div class="cfgchips" data-f="types"></div><h3>Series</h3><div class="cfgchips" data-f="series"></div>'+
+    '<h3>Also show these products</h3><div class="cfgchips" data-l="names"></div><input class="tinput" data-add="names" placeholder="＋ Add a product by name…" autocomplete="off" style="width:100%;margin-top:6px"><div class="cfgsug hide" data-sug="names"></div>'+
+    '<h3>Never show these products</h3><div class="cfgchips" data-l="hide"></div><input class="tinput" data-add="hide" placeholder="＋ Hide a product by name…" autocomplete="off" style="width:100%;margin-top:6px"><div class="cfgsug hide" data-sug="hide"></div>'+
+    '<div style="display:flex;gap:10px;align-items:center;margin-top:18px;flex-wrap:wrap"><b id="cfgN"></b><div class="spacer" style="flex:1"></div><button class="btn ghost" id="cfgX">Cancel</button><button class="btn primary" id="cfgOk">Save and update the list</button></div></div>';
+  document.body.appendChild(bg); const q=sel=>bg.querySelector(sel);
+  const draw=()=>{ ['brands','types','series'].forEach(f=>{ q('[data-f="'+f+'"]').innerHTML=opts[f].length?opts[f].map(o=>'<button class="cfgc'+(st[f].has(norm(o.v))?' on':'')+'" data-v="'+esc(o.v)+'">'+(st[f].has(norm(o.v))?'☑ ':'☐ ')+esc(o.v)+' <small>'+o.n+'</small></button>').join(''):'<span class="sub" style="font-size:12.5px">The inventory workbook has no such column filled.</span>'; });
+    ['names','hide'].forEach(l=>{ q('[data-l="'+l+'"]').innerHTML=st[l].length?st[l].map((n,i)=>'<button class="cfgc on" data-rm="'+i+'" title="Remove from this list">'+esc(n)+' ✕</button>').join(''):'<span class="sub" style="font-size:12.5px">none</span>'; });
+    const r=rule(); q('#cfgN').textContent=G.filter(rows=>isShown(rows,r)).length+' of '+G.length+' products will be shown';
+    bg.querySelectorAll('[data-f] [data-v]').forEach(b=>b.onclick=()=>{ const f=b.parentNode.dataset.f, v=norm(b.dataset.v); if(st[f].has(v)) st[f].delete(v); else st[f].add(v); draw(); });
+    bg.querySelectorAll('[data-l] [data-rm]').forEach(b=>b.onclick=()=>{ st[b.parentNode.dataset.l].splice(+b.dataset.rm,1); draw(); }); };
+  ['names','hide'].forEach(l=>{ const inp=q('[data-add="'+l+'"]'), box=q('[data-sug="'+l+'"]');
+    inp.addEventListener('input',()=>{ const w=norm(inp.value).split(' ').filter(Boolean); const hits=w.length&&norm(inp.value).length>=2?G.map(rows=>rows[0].name).filter(n=>w.every(x=>norm(n).includes(x))&&!inList(st[l],n)).slice(0,12):[]; box.classList.toggle('hide',!hits.length); box.innerHTML=hits.map((n,i)=>'<button data-i="'+i+'">'+esc(n)+'</button>').join('');
+      box.querySelectorAll('button').forEach(b=>b.onclick=()=>{ const n=hits[+b.dataset.i]; st[l].push(n); const o=l==='names'?'hide':'names'; st[o]=st[o].filter(x=>norm(x)!==norm(n)); inp.value=''; box.classList.add('hide'); draw(); }); }); });
+  const close=()=>bg.remove(); q('#cfgX').onclick=close; bg.addEventListener('mousedown',e=>{ if(e.target===bg) close(); }); draw();
+  q('#cfgOk').onclick=async()=>{ const r=rule(); const n=G.filter(rows=>isShown(rows,r)).length; if(!n&&!confirm('Nothing is ticked — the list would be empty. Save anyway?')) return; const b=q('#cfgOk'); b.disabled=true; b.textContent='Saving…';
+    try{ await CPAuth.db.ref(CFG_PATH+'/show').set(Object.assign(r,{by:(CPAuth.user&&CPAuth.user.name)||'',at:Date.now()})); }catch(e){ b.disabled=false; b.textContent='Save and update the list'; toast('Not saved: '+(e.code||e.message||e),'err',6000); return; }
+    try{ CPAuth.log('fuggler_show',{text:'Fuggler Inventory shows: '+[r.brands.join(', '),r.types.join(', '),r.series.join(', ')].filter(Boolean).join(' · ')+(r.names.length?' · +'+r.names.length+' product(s)':'')+(r.hide.length?' · −'+r.hide.length+' hidden':'')}); }catch(e){}
+    close(); F.brand=''; F.series=''; F.type=''; await refresh(true); buildFilters(); render(); }; }
+
 /* ---------------- start ---------------- */
 let started=false, tick=null;
 function startUI(mode){ MODE=mode; $('#appMain').classList.remove('hide'); $('#fgGate').classList.add('hide');
-  $('#fgBack').classList.toggle('hide',mode!=='staff'); $('#guestSignIn').classList.toggle('hide',mode!=='guest'); $('#guestLock').classList.toggle('hide',mode!=='guest');
+  $('#fgBack').classList.toggle('hide',mode!=='staff'); $('#fgCfg').classList.toggle('hide',!(mode==='staff'&&CPAuth.user&&CPAuth.user.role==='admin')); $('#guestSignIn').classList.toggle('hide',mode!=='guest'); $('#guestLock').classList.toggle('hide',mode!=='guest');
   $('#meName').textContent=mode==='guest'?'Guest':((CPAuth.user&&CPAuth.user.name)||'');
   buildFilters(); render();
   clearInterval(tick); tick=setInterval(()=>{ if(busy) return; if(!isFresh(SNAP)){ if(MODE==='staff') refresh(false).then(buildFilters); else if(!SNAP||Date.now()-(startUI._g||0)>10*60000){ startUI._g=Date.now(); refresh(false).then(buildFilters); } } },60000);
@@ -1025,7 +1073,8 @@ function startUI(mode){ MODE=mode; $('#appMain').classList.remove('hide'); $('#f
   $('#fgTabs').addEventListener('click',e=>{ const b=e.target.closest('button[data-t]'); if(!b) return; TAB=b.dataset.t; render(); });
   $('#fgName').addEventListener('input',e=>{ F.name=e.target.value; render(); });
   $('#fgName').addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.target.select(); } });
-  $('#fgClear').onclick=()=>{ F={name:'',brand:'',series:''}; $('#fgName').value=''; buildFilters(); render(); $('#fgName').focus(); };
+  $('#fgClear').onclick=()=>{ F={name:'',brand:'',series:'',type:''}; $('#fgName').value=''; buildFilters(); render(); $('#fgName').focus(); };
+  $('#fgType').onchange=e=>{ F.type=e.target.value; render(); }; $('#fgCfg').onclick=openShowCfg;
   $('#fgBrand').onchange=e=>{ F.brand=e.target.value; render(); }; $('#fgSeries').onchange=e=>{ F.series=e.target.value; render(); };
   $('#fgRefresh').onclick=()=>refresh(true).then(buildFilters);
   $('#fgBack').onclick=()=>{ location.href=STATION_URL; };
