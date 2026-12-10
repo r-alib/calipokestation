@@ -11,6 +11,7 @@
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-database-compat.js"></script>
 <script src="https://r-alib.github.io/calipoke-admin/calipoke-auth.js"></script>
+<script src="reserve.js"></script>
 <style>
 :root{--bg:#0b0e14;--panel:#121722;--panel2:#171d2b;--raised:#1a2235;--border:#243049;--ink:#e8ecf3;--muted:#8b96ab;--faint:#5a6578;--accent:#4fd18b;--ok:#4fd18b;--warn:#f2c15f;--err:#ff7b8a;--info:#7fb4f2;--sub:#a98bf5;--disp:'Space Grotesk',Inter,sans-serif;--body:Inter,system-ui,sans-serif;--mono:'JetBrains Mono',monospace;--r:14px}
 *{box-sizing:border-box} html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);font-size:14px}
@@ -79,10 +80,11 @@ th.srt{cursor:pointer;user-select:none} th.srt:hover{color:var(--ink)} th.srt .a
 <header>
   <div class="brand">WH SURPRISE SET<small>CALIPOKE STATION</small></div>
   <a class="btn ghost sm" href="index.html">← Station</a>
+  <a class="btn sm" href="https://r-alib.github.io/cph-inventory/dolldrop.html" title="The room of CPH INVENTORY where the DollDrop games are planned, held and sent here as streams">🧸 DollDrop room ↗</a>
   <div class="spacer"></div>
   <span class="badge" id="srcPill">loading…</span>
   <button class="btn sm" id="reloadSrc" title="Re-read the inventory sheet and the warehouse count">⟳ Inventory</button>
-  <span class="mini">v2026-12-03a</span>
+  <span class="mini">v2026-12-10a</span>
   <div id="hdrUser"></div>
 </header>
 <main id="app" class="hide">
@@ -95,14 +97,17 @@ th.srt{cursor:pointer;user-select:none} th.srt:hover{color:var(--ink)} th.srt .a
 'use strict';
 /* ============================================================
    WH SURPRISE SET — streams that sell surprise sets from the warehouse.
-   One stream = two rounds (Set A, Set B) loaded from the prepared Excel file.
+   One stream = its rounds (Set A, Set B, Set C …). A stream is loaded from the prepared Excel file (two rounds),
+   or SENT from the DollDrop Surprise Set room of CPH INVENTORY (src:'dd', game:<id>, any number of rounds): the room
+   keeps a round up to date while it is still 'ready'; a round that is live or done is never rewritten.
 
    Data (Firebase, calipoke-packstation → packstation/whSurprise):
      sets/{key}        {name, tag, items:[{name, qty}], by, at}      bundles ("… 3 pack", "… set of 3") — set up once
      aliases/{key}     {name, by, at}                                 a file name linked by hand to a product
      settings          {pickAll:[product names],                       products the picker takes in full, not one sample
                         varProducts:[product names]}                   products whose confirmed variations can be chosen for a stream
-     streams/{id}      {name, date, file, createdAt, createdBy,
+     dd/…              the games of the DollDrop room, their holds and settings (see dolldrop.html / reserve.js)
+     streams/{id}      {name, date, file, createdAt, createdBy, src, game, syncedAt,
                         rounds:{A|B:{label, sheet, status:'ready'|'live'|'done', startedAt, startedBy, endedAt, endedBy,
                                      lines:[{id, kind:'item'|'set', name, variation, src, qty, tags:[], pick:'sample'|'all', comps:[{name,qty}]}]}},   variation = a confirmed variation of the product (empty = the regular blind one)
                         sales:{A|B:{pushId:{l, at, by, via, u, uby, uat}}},      u = undone
@@ -204,11 +209,12 @@ const vKey=(name,variation)=>clean(name+(variation||''));
 function locsOf(name,variation){ return LOCS[vKey(name,variation)]||[]; }
 /* units available in the warehouse: counted now minus what unpacked orders will still take; null = not in the count */
 function countedOf(name,variation){ if(!STOCK) return null; const k=vKey(name,variation); return (k in STOCK)?STOCK[k]:null; }
-function reservedOf(name,variation){ return RES[vKey(name,variation)]||0; }
+const heldOf=(name,variation)=>{ try{ return window.CPReserve?CPReserve.of(name,variation).games:0; }catch(e){ return 0; } };            // held for the games of the DollDrop room
+function reservedOf(name,variation){ return (RES[vKey(name,variation)]||0)+heldOf(name,variation); }
 function stockOf(name,variation){ const c=countedOf(name,variation); return c==null?null:c-reservedOf(name,variation); }
 /* table cell: the available number, with what it is made of on hover and under it */
-function stockCell(name, need, variation){ const c=countedOf(name,variation); if(c==null) return '<td class="num" title="Not in the warehouse count">—</td>'; const r=reservedOf(name,variation), a=c-r;
-  return '<td class="num'+(need!=null&&a<need?' low':'')+'" title="Counted in the warehouse: '+c+(r?' · in orders not packed yet: '+r:'')+'">'+fmt(a)+(r?'<div class="mini" style="font-family:var(--body)">'+fmt(c)+' − '+fmt(r)+' in orders</div>':'')+'</td>'; }
+function stockCell(name, need, variation){ const c=countedOf(name,variation); if(c==null) return '<td class="num" title="Not in the warehouse count">—</td>'; const r=reservedOf(name,variation), h=heldOf(name,variation), a=c-r;
+  return '<td class="num'+(need!=null&&a<need?' low':'')+'" title="Counted in the warehouse: '+c+(r-h?' · in orders not packed yet: '+(r-h):'')+(h?' · held for DollDrop games: '+h:'')+'">'+fmt(a)+(r?'<div class="mini" style="font-family:var(--body)">'+fmt(c)+(r-h?' − '+fmt(r-h)+' in orders':'')+(h?' − '+fmt(h)+' held':'')+'</div>':'')+'</td>'; }
 function setStock(comps){ let m=null; for(const c of arr(comps)){ const s=stockOf(c.name); if(s==null) return null; const n=Math.floor(Math.max(0,s)/Math.max(1,+c.qty||1)); m=(m==null)?n:Math.min(m,n); } return m; }
 async function loadSources(force){
   SRC_ERR=[]; $('#srcPill').textContent='reading inventory…'; $('#srcPill').className='badge';
@@ -572,7 +578,7 @@ function renderHome(){
 function streamCard(id){
   const s=STREAMS[id];
   return '<div class="card" style="margin-top:0"><div class="row"><h2>'+esc(s.name)+'</h2><div class="spacer"></div><button class="btn sm" data-arch="'+id+'" title="Take the stream off this page. It stays in History with all its reports and can be brought back.">🕘 To History</button>'+(IS_ADMIN?'<button class="btn sm danger" data-del="'+id+'" title="Delete the stream">✕</button>':'')+'</div>'+
-    '<div class="mini">'+esc(s.file||'')+' · prepared by '+esc(s.createdBy||'')+' · '+hhmm(s.createdAt)+'</div>'+
+    '<div class="mini">'+(s.src==='dd'?'<span class="badge ok" title="Planned in the DollDrop Surprise Set room. A round that has not started follows every change made there by itself.">🧸 from the DollDrop room</span> ':'')+esc(s.file||'')+' · prepared by '+esc(s.createdBy||'')+' · '+hhmm(s.createdAt)+(s.src==='dd'&&s.syncedAt?' · updated '+hhmm(s.syncedAt)+(s.syncedBy?' by '+esc(s.syncedBy):''):'')+'</div>'+
     '<div class="row" style="margin-top:10px"><button class="btn" data-check="'+id+'">🧺 Picker checklist</button><button class="btn" data-watch="'+id+'" title="Follow the stream from the side: what is sold, what is left, the scan history. Nothing can be scanned or changed there.">👁 Watch</button></div>'+
     roundKeys(s).map(k=>{ const r=s.rounds[k], t=roundStats(s,k);
       return '<div class="rcard"><div class="row"><b style="font:700 15px var(--disp)">'+esc(r.label)+'</b> '+stBadge(r.status)+'<div class="spacer"></div><span class="mono" style="font-size:15px">'+t.left+' / '+t.total+' left</span></div>'+
@@ -909,6 +915,7 @@ function start(u){
   const allowed=(CPAuth.ACCESS.station&&CPAuth.ACCESS.station.whsurprise)?CPAuth.can('whsurprise','station'):DEFAULT_ROLES.indexOf(u.role)>=0;
   $('#app').classList.remove('hide'); if(!allowed){ CPAuth.denied('#app','WH Surprise Set'); return; }
   ME=u.name||u.email||''; IS_ADMIN=u.role==='admin'; DB=CPAuth.db; R=DB.ref(CPAuth.ROOT+'/whSurprise');
+  try{ if(window.CPReserve) CPReserve.init({db:DB,root:CPAuth.ROOT,me:ME,onChange:()=>{ if(VIEW.name==='review'||VIEW.name==='sets') render(); }}); }catch(e){}
   R.child('sets').on('value',s=>{ SETS=s.val()||{}; ensureSetCodes(); render(); });
   R.child('aliases').on('value',s=>{ ALIASES=s.val()||{}; if(VIEW.name==='review') render(); });
   R.child('settings').on('value',s=>{ SETTINGS=s.val()||{}; if(/^(rules|review|check|live|watch|home)$/.test(VIEW.name)) render(); });   // a rule change reaches the open checklist and the live round

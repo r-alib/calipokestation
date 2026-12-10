@@ -13,6 +13,7 @@
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-database-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-auth-compat.js"></script>
 <script src="https://r-alib.github.io/calipoke-admin/calipoke-auth.js"></script>
+<script src="reserve.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <style>
@@ -1130,7 +1131,7 @@ const EXTERNAL_MODES = { avgcost:'avg-cost.html', fuggler:'fuggler-inventory.htm
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-12-08a · shifts load the new import sheet: tabs IMP_<platform> are read as <platform>, Main / SOH Copy / Main UPC are skipped';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-10a · 🔒 reserved: units held for DollDrop games and left to pack are shown next to the stock (Guidebook, Pick & Pack) · a shift with DollDrop ends the hold of the earlier stream';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -1383,7 +1384,9 @@ function splitChipQ(q){
   const cls=q.tot<=0?'zero':'';
   return '<span class="pkstock split '+cls+'" title="'+esc(SPLIT_TIP+(q.whKnown?'':' · WH not counted yet'))+'">📦 '+fmtN(q.tot)+' <small>'+splitText(q)+'</small></span>';
 }
-function splitChip(iv){ return splitChipQ(qtySplit(iv)); }
+/* 🔒 reserved = held for the games of the DollDrop Surprise Set room + left to pack (reserve.js). Part of the counted number, not on top of it. */
+function resChip(name,variation){ try{ return (window.CPReserve&&name)?CPReserve.chip(name,variation,'pkres'):''; }catch(e){ return ''; } }
+function splitChip(iv){ return splitChipQ(qtySplit(iv))+resChip(iv&&iv.name,iv&&iv.variation); }
 function fmtN(n){ return (+n||0).toLocaleString('en-US'); }
 function shelfList(iv){
   if(!iv) return null;
@@ -1742,6 +1745,7 @@ function connect(){
   const app=(firebase.apps||[]).find(a=>a.options.projectId===firebaseConfig.projectId)||firebase.initializeApp(firebaseConfig);
   db = firebase.database(app);
   root = db.ref(STATION_PATH);
+  try{ if(window.CPReserve) CPReserve.init({db,root:STATION_PATH,me:MY_NAME,onChange:()=>{ try{ const g=$('#guideResults'); if(g&&g.offsetParent&&!(document.activeElement&&/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName))) renderGuide(); }catch(e){} }}); }catch(e){}
   pk = LS_MODE ? root.child('livestream') : root;
 
   /* who is online. The whole record (name included) is written on every heartbeat and again after each reconnect:
@@ -2576,6 +2580,7 @@ async function createShift(){
   setShift(id);
   gstatus('ord','✓ Shift “'+name+'” created.','ok');
   toast('Shift “'+name+'” created','ok',2600);
+  try{ if(window.CPReserve) CPReserve.refresh(); }catch(e){}      /* a shift with DollDrop ends the hold of the earlier DollDrop stream: its units are Left to pack from now on */
   $('#continueBtn').disabled=false;
 }
 
@@ -3280,6 +3285,7 @@ function renderOrderArea(){
     let stockChip=''; const qs=qtySplit(iv);
     if(qs) stockChip='<span class="chip stock '+(qs.tot<=0?'zero':(qs.wh<q?'low':''))+'" title="'+esc(SPLIT_TIP)+'">📦 <b>'+fmtN(qs.tot)+'</b> · '+splitText(qs)+'</span>';
     else if(stock!=null){ const cls=stock<=0?'zero':(stock<q?'low':''); stockChip='<span class="chip stock '+cls+'">stock <b>'+stock+'</b></span>'; }
+    stockChip+=resChip(iv.name||it.name,iv.variation||it.variation);
     const dmg=(iv.damaged==null)?null:iv.damaged;
     if(dmg!=null && dmg>0){ const dcls=(stock!=null&&dmg>=stock)?'zero':'low'; stockChip+='<span class="chip stock dmg '+dcls+'">✖ dmg <b>'+dmg+'</b></span>'; }
     const so=effScanOnly();
@@ -3800,6 +3806,7 @@ function renderGuide(){
     const total=g.q?g.q.tot:g.stock;
     let chips=splitChipQ(g.q); if(!chips && g.stock!=null) chips+='<span class="pkstock '+(g.stock<=0?'zero':'')+'">stock '+fmtN(g.stock)+'</span>';
     if(g.dmg>0) chips+='<span class="pkstock dmg '+(total!=null&&g.dmg>=total?'':'low')+'" title="'+(g.dmgLive?'Damaged units in the warehouse — from the inventory count (included in WH)':'Damaged units — from the inventory sheet')+'">✖ damaged '+fmtN(g.dmg)+'</span>';
+    chips+=resChip(v.name,'');
     if(g.confirmed>0) chips+='<span class="pkstock conf" title="Confirmed units of real variations (not Default / Case / N pc / N pack) — from the inventory count (included in WH)">✓ confirmed '+fmtN(g.confirmed)+'</span>';
     const bcs=barcodesOf(v.barcode); if(bcs.length) chips+='<span class="pkstock">⌗ '+esc(bcs.join(' · '))+'</span>';
     let tags='';

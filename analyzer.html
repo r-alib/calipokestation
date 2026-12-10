@@ -287,6 +287,7 @@ svg.chart{display:block;width:100%;overflow:visible}
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-database-compat.js"></script>
 <script src="https://r-alib.github.io/calipoke-admin/calipoke-auth.js"></script>
+<script src="reserve.js"></script>
 <script>
 /* ============================================================================
    CALIPOKE STATION — ANALYZER
@@ -840,6 +841,7 @@ function listingTagsHTML(key) {
    table is never even requested. */
 let USER = '', COST_OK = false;
 function setUser(u) {
+  try { if (window.CPReserve) CPReserve.init({db: CPAuth.db, root: 'packstation', me: (u && u.name) || ''}); } catch (e) {}
   USER = String((u && u.name) || '').trim();
   COST_OK = !!u && u.role === 'admin';
   const w = $('#whoLbl'); if (w) w.textContent = 'Analyzer' + (COST_OK ? ' · cost' : '');
@@ -1583,6 +1585,8 @@ function viewItem(root) {
   k.appendChild(kpi('Avg per day', fmt(it.avgPerDay, 1), it.activeDays + ' of ' + AGG.dayCount + ' days with sales'));
   k.appendChild(kpi('Stock on hand', it.stock == null ? '—' : fmt(it.stock),
     it.lastEODDate ? 'EOD ' + prettyDate(it.lastEODDate) + (inv ? ' · inventory ' + fmt(inv.stock) : '') : (inv ? 'from inventory sheet' : '')));
+  try { const rs = window.CPReserve ? CPReserve.of(it.name, '') : null;      /* held for DollDrop games + left to pack (reserve.js) */
+    if (rs && rs.total) k.appendChild(kpi('Reserved', fmt(rs.total), CPReserve.chip(it.name, '') + ' <span>' + [rs.games ? fmt(rs.games) + ' for DollDrop games' : '', rs.pack ? fmt(rs.pack) + ' left to pack' : ''].filter(Boolean).join(' · ') + '</span>', 'Units in the warehouse that are already promised')); } catch (e) {}
   const dl = it.daysLeft;
   k.appendChild(kpi('Days of stock', dl == null ? '∞' : fmt(dl, dl < 10 ? 1 : 0),
     dl == null ? 'no sales in period' :

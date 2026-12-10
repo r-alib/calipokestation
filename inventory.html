@@ -13,6 +13,7 @@
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-database-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-auth-compat.js"></script>
 <script src="https://r-alib.github.io/calipoke-admin/calipoke-auth.js"></script>
+<script src="reserve.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <style>
@@ -529,7 +530,7 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
 const COUNT_SHEET_ID = '1DvKRxE1TwQ4TdOUPy7Va5dTOfpJ48fCDkKLqq9yKTAU';     // counting workbook — always this one
 const INVENTORY_SHEET_ID = '13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw'; // company inventory (images, barcodes)
 const DB_PATH = 'packstation/stockCount';
-const BUILD = '2026-11-28a · moves no longer refused on lines with a broken variation split · Confirmed edits keep the split in step';
+const BUILD = '2026-12-10a · Totals: Reserved column — units held for DollDrop games and left to pack';
 const LS = { mirror:'cpsInv3.mirror', cat:'cpsInv3.cat', view:'cpsInv3.view', shelf:'cpsInv3.shelf' };
 const STATION_LOGO = 'https://i.postimg.cc/VkfXDqWf/images.jpg';
 const STATION_FILE = 'index.html';
@@ -692,7 +693,7 @@ let mirrorT=null; function mirrorSoon(){ clearTimeout(mirrorT); mirrorT=setTimeo
 
 function connectDB(){
   if(typeof firebase==='undefined' || !firebase.database){ setDb(false,'offline'); return; }
-  try{ db=CPAuth.db; R=db.ref(DB_PATH); }
+  try{ db=CPAuth.db; R=db.ref(DB_PATH); try{ if(window.CPReserve) CPReserve.init({db,root:'packstation',me:(CPAuth.user&&CPAuth.user.name)||'',onChange:()=>{ try{ const t=document.getElementById('totTbl'); if(t&&t.offsetParent) renderTotals(); }catch(e){} }}); }catch(e){} }
   catch(e){ setDb(false,'offline'); return; }
   db.ref('.info/connected').on('value', s=>setDb(!!s.val(), s.val()?'live':'reconnecting…'));
   R.child('base').on('value', s=>{
@@ -2260,13 +2261,13 @@ function renderTotals(){
   if(totMode==='none') list=list.filter(r=>!r.touched);
   if(totMode==='ok') list=list.filter(r=>r.diff===0);
   if(q) list=list.filter(r=>clean(r.it.n).includes(q));
-  let h='<thead><tr><th>Item</th><th>Qty / case</th><th>Case</th><th>Boxes</th><th>Damaged</th><th>Confirmed</th><th>WH</th><th title="Daily SOH · LS EOD SOH — not part of Diff">Store</th><th title="WH + Store">All</th><th>Expected</th><th title="WH − Expected">Diff</th><th style="text-align:left">Locations</th></tr></thead><tbody>';
-  if(!list.length) h+='<tr><td colspan="12" style="text-align:center;color:var(--muted);padding:30px">Nothing here.</td></tr>';
+  let h='<thead><tr><th>Item</th><th>Qty / case</th><th>Case</th><th>Boxes</th><th>Damaged</th><th>Confirmed</th><th>WH</th><th title="Part of WH that is already promised: held for the games of the DollDrop Surprise Set room + left to pack (orders not packed yet). Click a number for the details.">Reserved</th><th title="Daily SOH · LS EOD SOH — not part of Diff">Store</th><th title="WH + Store">All</th><th>Expected</th><th title="WH − Expected">Diff</th><th style="text-align:left">Locations</th></tr></thead><tbody>';
+  if(!list.length) h+='<tr><td colspan="13" style="text-align:center;color:var(--muted);padding:30px">Nothing here.</td></tr>';
   list.slice(0,1500).forEach(r=>{
     const cls=r.diff===0?'good':(r.touched?'bad':'miss');
     h+='<tr class="'+cls+(r.touched?'':' none')+'" data-k="'+esc(r.k)+'"><td>'+esc(r.it.n)+'</td><td>'+r.it.q+'</td>'+
       '<td>'+(r.a.s||'')+'</td><td>'+(r.a.b||'')+'</td><td>'+(r.a.d||'')+'</td><td>'+(r.a.c||'')+'</td>'+
-      '<td><b>'+fmt(r.a.wh)+'</b></td><td style="color:var(--info)">'+(r.a.st?fmt(r.a.st):'')+'</td>'+
+      '<td><b>'+fmt(r.a.wh)+'</b></td><td>'+(window.CPReserve?CPReserve.chip(r.it.n,''):'')+'</td><td style="color:var(--info)">'+(r.a.st?fmt(r.a.st):'')+'</td>'+
       '<td>'+fmt(r.a.all)+'</td><td>'+fmt(r.e)+'</td><td class="disc">'+(r.diff>0?'+':'')+r.diff+'</td>'+
       '<td class="locs">'+r.a.locs.map(x=>esc(x.L)+':'+x.u).join(' · ')+'</td></tr>';
   });
@@ -2274,9 +2275,9 @@ function renderTotals(){
   $$('#totTbl tbody tr[data-k]').forEach(tr=>tr.onclick=()=>{
     const nx=tr.nextElementSibling; if(nx && nx.classList.contains('brkrow')){ nx.remove(); OPEN_EDIT=null; return; }
     $$('#totTbl .brkrow').forEach(x=>x.remove());
-    OPEN_EDIT=tr.dataset.k; mountEditor(tr, tr.dataset.k, 12, renderTotals);
+    OPEN_EDIT=tr.dataset.k; mountEditor(tr, tr.dataset.k, 13, renderTotals);
   });
-  if(OPEN_EDIT){ const tr=document.querySelector('#totTbl tbody tr[data-k="'+CSS.escape(OPEN_EDIT)+'"]'); if(tr) mountEditor(tr, OPEN_EDIT, 12, renderTotals); }
+  if(OPEN_EDIT){ const tr=document.querySelector('#totTbl tbody tr[data-k="'+CSS.escape(OPEN_EDIT)+'"]'); if(tr) mountEditor(tr, OPEN_EDIT, 13, renderTotals); }
 }
 function fileStamp(){ const d=new Date(), p=n=>String(n).padStart(2,'0'); return p(d.getMonth()+1)+'-'+p(d.getDate())+'-'+String(d.getFullYear()).slice(2)+' '+p(d.getHours())+p(d.getMinutes()); }
 function exportXlsx(){
