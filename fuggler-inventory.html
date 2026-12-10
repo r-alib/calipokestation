@@ -835,7 +835,7 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
    The Station main page opens this page in the background at those times (?bg=1) so the
    published copy stays fresh even when nobody has Fuggler Inventory open.
    ============================================================ */
-const BUILD='2026-12-10b · ⚙ What is shown: an admin chooses the brands, types, series and single products of this list';
+const BUILD='2026-12-10c · ⚙ What is shown: brands, types, series, single products · switch for the damaged units';
 const INVENTORY_SHEET_ID='13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw';
 const DSOH_SHEET_ID='1keeoQrnw2jemRXxLq8iEp4UixyqvUdV4QrBFc7Mp5bE';
 const DB_URL='https://calipoke-packstation-default-rtdb.firebaseio.com';
@@ -843,7 +843,7 @@ const PUB_PATH='fuggler/pub', CFG_PATH='fuggler/cfg', COST_PATH='avgcost/pub', C
 const BRANDS=/fuggler|squishy/i;            // what the list showed before ⚙ What is shown existed — still the rule until an admin saves one
 /* ⚙ What is shown (fuggler/cfg/show, written by admins): a product is in the list when its brand, its type or its series is ticked,
    or it was added by name; a product in “never show” stays out whatever else matches. */
-let SHOW=null, LAST_CAT=null;
+let SHOW=null, LAST_CAT=null, DMG=new Map();
 const listOf=x=>Array.isArray(x)?x:(x&&typeof x==='object'?Object.keys(x).map(k=>x[k]):[]);
 const inList=(list,v)=>!!v&&listOf(list).some(x=>norm(x)===norm(v));
 function isShown(rows,cfg){ if(!cfg||!cfg.set) return rows.some(r=>BRANDS.test(r.brand)); const n=rows[0].name; if(inList(cfg.hide,n)) return false; if(inList(cfg.names,n)) return true;
@@ -925,7 +925,8 @@ async function loadDailySOH(){ let lastErr=null; const p=n=>String(n).padStart(2
 /* confirmed units by variation — from the inventory count (warehouse shelves; the shop is not counted) */
 async function loadConfirmed(){ const db=CPAuth.db; const [cs,bs]=await Promise.all([db.ref(COUNT_PATH+'/counts').once('value'),db.ref(COUNT_PATH+'/base/items').once('value')]); const counts=cs.val()||{}, base=bs.val()||{};
   const byName=new Map();   // clean(product name) -> {vk: qty}
-  for(const L in counts){ if(String(L).toUpperCase()==='STORE') continue; const c=counts[L]||{}; for(const k in c){ const v=c[k]; if(!v||typeof v!=='object'||!v.cv) continue; const nk=clean(v.n||(base[k]&&base[k].n)||k); if(!nk) continue;
+  DMG=new Map();            // clean(product name) -> damaged units on the warehouse shelves (the shop is not counted)
+  for(const L in counts){ if(String(L).toUpperCase()==='STORE') continue; const c=counts[L]||{}; for(const k in c){ const v=c[k]; if(!v||typeof v!=='object') continue; const nk=clean(v.n||(base[k]&&base[k].n)||k); if(!nk) continue; if(+v.d>0) DMG.set(nk,(DMG.get(nk)||0)+(+v.d)); if(!v.cv) continue;
       const m=byName.get(nk)||byName.set(nk,{}).get(nk); for(const vk in v.cv){ const q=+v.cv[vk]||0; if(q>0) m[vk]=(m[vk]||0)+q; } } }
   return byName; }
 /* avg cost = the table published by the AVERAGE COST mode; the old cost table only while nothing is published yet */
@@ -951,10 +952,10 @@ async function buildSnap(prev){
     cl.sort((a,b)=>String(a.v).localeCompare(String(b.v),undefined,{numeric:true}));
     const bc=[...new Set(rows.flatMap(r=>barcodesOf(r.barcode)))];
     const q=(k in soh.items)?soh.items[k]:null;
-    items.push({n:head.name,img:head.image||anyImg,brand:head.brand||(rows.find(r=>r.brand)||{}).brand||'',type:head.type||(rows.find(r=>r.type)||{}).type||'',series:head.series||(rows.find(r=>r.series)||{}).series||'',bc,q,cost:costMap&&costMap[k]!=null?costMap[k]:null,conf:cl,held:heldMap[clean(head.name)]||0}); }
+    items.push({n:head.name,img:head.image||anyImg,brand:head.brand||(rows.find(r=>r.brand)||{}).brand||'',type:head.type||(rows.find(r=>r.type)||{}).type||'',series:head.series||(rows.find(r=>r.series)||{}).series||'',bc,q,cost:costMap&&costMap[k]!=null?costMap[k]:null,conf:cl,held:heldMap[clean(head.name)]||0,dmg:(SHOW&&SHOW.damaged&&conf)?(DMG.get(clean(head.name))||0):0}); }
   items.sort((a,b)=>a.n.localeCompare(b.n));
   const seen=new Set(); const pending=cat.pending.filter(p=>{ const k=norm(p.name); if(seen.has(k)) return false; seen.add(k); return true; }).map(p=>({n:p.name,img:/^https?:/i.test(p.image)?p.image:''}));
-  return {v:1,at:Date.now(),by:(CPAuth.user&&CPAuth.user.name)||'',soh:{date:soh.date,tab:soh.tab},costAt,confOk:!!conf,items,pending}; }
+  return {v:1,at:Date.now(),by:(CPAuth.user&&CPAuth.user.name)||'',showDmg:!!(SHOW&&SHOW.damaged),soh:{date:soh.date,tab:soh.tab},costAt,confOk:!!conf,items,pending}; }
 async function publish(snap){ let pw=''; try{ pw=((await CPAuth.db.ref(CFG_PATH+'/password').once('value')).val())||''; }catch(e){ return 'no access to the guest settings'; }
   if(!pw) return 'guest access is off (no password set in Calipoke Admin)';
   if(!(window.crypto&&crypto.subtle)) return 'this browser cannot encrypt';
@@ -999,6 +1000,7 @@ function render(){ paintHead(); $$('#fgTabs button').forEach(b=>b.classList.togg
       for(const [it] of hits){ const cs=(it.conf||[]).reduce((a,c)=>a+(+c.q||0),0); const main=it.q==null?null:it.q-cs;
         let chips=it.q==null?'<span class="pkstock" title="This product is not in the latest day of Daily SOH">qty —</span>':'<span class="pkstock qty '+(main<=0?'zero':'')+'" title="Daily SOH '+fmtN(it.q)+(cs?' − confirmed '+fmtN(cs):'')+'">qty '+fmtN(Math.max(0,main))+'</span>';
         if(cs>0) chips+='<span class="pkstock conf" title="Confirmed units of the variations listed below — from the inventory count">✓ confirmed '+fmtN(cs)+'</span>';
+        if(it.dmg>0) chips+='<span class="pkstock dmg" title="Damaged units on the warehouse shelves — from the inventory count">✖ damaged '+fmtN(it.dmg)+'</span>';
         if(it.held>0) chips+='<span class="pkstock low" title="Set aside for the games of the DollDrop Surprise Set room — these units are part of qty, but they are already promised to a stream">🔒 held for games '+fmtN(it.held)+'</span>';
         if(it.cost!=null) chips+='<span class="pkstock cost" title="Average cost per unit">avg cost '+money(it.cost)+'</span>';
         if((it.bc||[]).length) chips+='<span class="pkstock">⌗ '+esc(it.bc.join(' · '))+'</span>';
@@ -1007,7 +1009,7 @@ function render(){ paintHead(); $$('#fgTabs button').forEach(b=>b.classList.togg
         let tags=''; if(it.brand) tags+='<span class="gtag brand">'+esc(it.brand)+'</span>'; if(it.series) tags+='<span class="gtag series">'+esc(it.series)+'</span>';
         h+='<div class="pkitem">'+im(it.img,it.n)+'<div style="min-width:0"><div class="pkname"><span class="cpy" data-copy="'+esc(it.n)+'" title="Click to copy the name">'+esc(it.n)+'</span></div><div class="pkmeta">'+chips+'</div>'+vars+(tags?'<div class="gtags">'+tags+'</div>':'')+'</div></div>'; }
       area.innerHTML=h+'</div>'; }
-    note.innerHTML='<b>qty</b> — Total EOD SOH of the latest day in Daily SOH'+(SNAP.soh&&SNAP.soh.date?' ('+esc(SNAP.soh.date)+')':'')+', minus the confirmed units. <b>Confirmed</b> — units counted in the system by variation. <b>🔒 held for games</b> — part of qty that is already set aside for a DollDrop stream.'+(SNAP.confOk===false?' <span style="color:var(--warn)">The confirmed units could not be read this time.</span>':'')+(SNAP.costAt?' Avg cost as of '+esc(fmtWhen(SNAP.costAt))+'.':'');
+    note.innerHTML='<b>qty</b> — Total EOD SOH of the latest day in Daily SOH'+(SNAP.soh&&SNAP.soh.date?' ('+esc(SNAP.soh.date)+')':'')+', minus the confirmed units. <b>Confirmed</b> — units counted in the system by variation. <b>🔒 held for games</b> — part of qty that is already set aside for a DollDrop stream.'+(SNAP.showDmg?' <b>✖ damaged</b> — damaged units on the warehouse shelves, from the inventory count.':'')+(SNAP.confOk===false?' <span style="color:var(--warn)">The confirmed units could not be read this time.</span>':'')+(SNAP.costAt?' Avg cost as of '+esc(fmtWhen(SNAP.costAt))+'.':'');
   } else if(TAB==='conf'){
     const rows=[]; SNAP.items.forEach(it=>{ if(F.type&&norm(it.type)!==norm(F.type)) return; if(F.brand&&norm(it.brand)!==norm(F.brand)) return; if(F.series&&norm(it.series)!==norm(F.series)) return; (it.conf||[]).forEach(c=>{ if(q&&!(norm(it.n).includes(q)||norm(c.v).includes(q))) return; rows.push({n:it.n,v:c.v,q:c.q,img:c.img||it.img}); }); });
     const units=rows.reduce((a,r)=>a+r.q,0); $('#fgCount').textContent=rows.length+' variation'+(rows.length===1?'':'s')+' · '+fmtN(units)+' units';
@@ -1037,15 +1039,16 @@ async function openShowCfg(){ if(!(CPAuth.user&&CPAuth.user.role==='admin')) ret
   const groups=new Map(); cat.main.forEach(r=>{ const k=norm(r.name); (groups.get(k)||groups.set(k,[]).get(k)).push(r); }); const G=[...groups.values()];
   const count=f=>{ const m=new Map(); G.forEach(rows=>{ const seen=new Set(); rows.forEach(r=>{ const v=(r[f]||'').trim(); if(v&&!seen.has(norm(v))){ seen.add(norm(v)); const e=m.get(norm(v))||{v,n:0}; e.n++; m.set(norm(v),e); } }); }); return [...m.values()].sort((a,b)=>a.v.localeCompare(b.v)); };
   const opts={brands:count('brand'),types:count('type'),series:count('series')};
-  const st={brands:new Set(),types:new Set(),series:new Set(),names:[],hide:[]};
+  const st={brands:new Set(),types:new Set(),series:new Set(),names:[],hide:[],damaged:!!(cur&&cur.damaged)};
   if(cur&&cur.set){ ['brands','types','series'].forEach(f=>listOf(cur[f]).forEach(v=>st[f].add(norm(v)))); st.names=listOf(cur.names).slice(); st.hide=listOf(cur.hide).slice(); }
   else opts.brands.forEach(o=>{ if(BRANDS.test(o.v)) st.brands.add(norm(o.v)); });                 /* first time: what the list shows today */
-  const rule=()=>({set:true,brands:opts.brands.filter(o=>st.brands.has(norm(o.v))).map(o=>o.v),types:opts.types.filter(o=>st.types.has(norm(o.v))).map(o=>o.v),series:opts.series.filter(o=>st.series.has(norm(o.v))).map(o=>o.v),names:st.names,hide:st.hide});
+  const rule=()=>({set:true,brands:opts.brands.filter(o=>st.brands.has(norm(o.v))).map(o=>o.v),types:opts.types.filter(o=>st.types.has(norm(o.v))).map(o=>o.v),series:opts.series.filter(o=>st.series.has(norm(o.v))).map(o=>o.v),names:st.names,hide:st.hide,damaged:!!st.damaged});
   const bg=document.createElement('div'); bg.className='cfgbg';
   bg.innerHTML='<div class="cfgbox"><h2>⚙ What this list shows</h2><div class="sub" style="font-size:13px">A product is shown when its <b>brand</b>, its <b>type</b> or its <b>series</b> is ticked, or when it is added by name. “Never show” wins over everything. Guests see the same list after the next update.</div>'+
     '<h3>Brands</h3><div class="cfgchips" data-f="brands"></div><h3>Types</h3><div class="cfgchips" data-f="types"></div><h3>Series</h3><div class="cfgchips" data-f="series"></div>'+
     '<h3>Also show these products</h3><div class="cfgchips" data-l="names"></div><input class="tinput" data-add="names" placeholder="＋ Add a product by name…" autocomplete="off" style="width:100%;margin-top:6px"><div class="cfgsug hide" data-sug="names"></div>'+
     '<h3>Never show these products</h3><div class="cfgchips" data-l="hide"></div><input class="tinput" data-add="hide" placeholder="＋ Hide a product by name…" autocomplete="off" style="width:100%;margin-top:6px"><div class="cfgsug hide" data-sug="hide"></div>'+
+    '<h3>Damaged units</h3><label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="cfgDmg" style="width:18px;height:18px;flex:none;margin-top:2px;accent-color:var(--accent)"'+(st.damaged?' checked':'')+'><span><b>Show the damaged units</b><div class="sub" style="font-size:12.5px">Adds a red “✖ damaged N” mark to every product that has damaged units on the warehouse shelves. Guests see it too.</div></span></label>'+
     '<div style="display:flex;gap:10px;align-items:center;margin-top:18px;flex-wrap:wrap"><b id="cfgN"></b><div class="spacer" style="flex:1"></div><button class="btn ghost" id="cfgX">Cancel</button><button class="btn primary" id="cfgOk">Save and update the list</button></div></div>';
   document.body.appendChild(bg); const q=sel=>bg.querySelector(sel);
   const draw=()=>{ ['brands','types','series'].forEach(f=>{ q('[data-f="'+f+'"]').innerHTML=opts[f].length?opts[f].map(o=>'<button class="cfgc'+(st[f].has(norm(o.v))?' on':'')+'" data-v="'+esc(o.v)+'">'+(st[f].has(norm(o.v))?'☑ ':'☐ ')+esc(o.v)+' <small>'+o.n+'</small></button>').join(''):'<span class="sub" style="font-size:12.5px">The inventory workbook has no such column filled.</span>'; });
@@ -1056,10 +1059,11 @@ async function openShowCfg(){ if(!(CPAuth.user&&CPAuth.user.role==='admin')) ret
   ['names','hide'].forEach(l=>{ const inp=q('[data-add="'+l+'"]'), box=q('[data-sug="'+l+'"]');
     inp.addEventListener('input',()=>{ const w=norm(inp.value).split(' ').filter(Boolean); const hits=w.length&&norm(inp.value).length>=2?G.map(rows=>rows[0].name).filter(n=>w.every(x=>norm(n).includes(x))&&!inList(st[l],n)).slice(0,12):[]; box.classList.toggle('hide',!hits.length); box.innerHTML=hits.map((n,i)=>'<button data-i="'+i+'">'+esc(n)+'</button>').join('');
       box.querySelectorAll('button').forEach(b=>b.onclick=()=>{ const n=hits[+b.dataset.i]; st[l].push(n); const o=l==='names'?'hide':'names'; st[o]=st[o].filter(x=>norm(x)!==norm(n)); inp.value=''; box.classList.add('hide'); draw(); }); }); });
+  q('#cfgDmg').onchange=e=>{ st.damaged=e.target.checked; };
   const close=()=>bg.remove(); q('#cfgX').onclick=close; bg.addEventListener('mousedown',e=>{ if(e.target===bg) close(); }); draw();
   q('#cfgOk').onclick=async()=>{ const r=rule(); const n=G.filter(rows=>isShown(rows,r)).length; if(!n&&!confirm('Nothing is ticked — the list would be empty. Save anyway?')) return; const b=q('#cfgOk'); b.disabled=true; b.textContent='Saving…';
     try{ await CPAuth.db.ref(CFG_PATH+'/show').set(Object.assign(r,{by:(CPAuth.user&&CPAuth.user.name)||'',at:Date.now()})); }catch(e){ b.disabled=false; b.textContent='Save and update the list'; toast('Not saved: '+(e.code||e.message||e),'err',6000); return; }
-    try{ CPAuth.log('fuggler_show',{text:'Fuggler Inventory shows: '+[r.brands.join(', '),r.types.join(', '),r.series.join(', ')].filter(Boolean).join(' · ')+(r.names.length?' · +'+r.names.length+' product(s)':'')+(r.hide.length?' · −'+r.hide.length+' hidden':'')}); }catch(e){}
+    try{ CPAuth.log('fuggler_show',{text:'Fuggler Inventory shows: '+[r.brands.join(', '),r.types.join(', '),r.series.join(', ')].filter(Boolean).join(' · ')+(r.names.length?' · +'+r.names.length+' product(s)':'')+(r.hide.length?' · −'+r.hide.length+' hidden':'')+(r.damaged?' · damaged shown':'')}); }catch(e){}
     close(); F.brand=''; F.series=''; F.type=''; await refresh(true); buildFilters(); render(); }; }
 
 /* ---------------- start ---------------- */
