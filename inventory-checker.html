@@ -354,6 +354,7 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
     <button data-v="dc">🩹 Damaged &amp; Confirmed</button>
     <button data-v="chk" class="ckonly">🔎 Inventory Checker</button>
     <button data-v="disc" class="ckonly">⚖ Discrepancy Checker</button>
+    <button data-v="hist" class="ckonly">🕘 History</button>
   </div>
   <div class="spacer"></div>
   <span class="mini" id="baseInfo"></span>
@@ -494,6 +495,15 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
     <div class="tscroll"><table class="ttbl ctbl" id="dkTbl"></table></div>
   </section>
 
+  <!-- ============ HISTORY OF THE CHECKER (any period) ============ -->
+  <section id="view-hist" class="hide">
+    <div class="rcrow" style="margin-bottom:10px"><h1>🕘 History</h1><div class="spacer"></div><span class="mini" id="hkInfo"></span><button class="btn sm" id="hkCsv">⬇ CSV</button><button class="btn sm primary" id="hkReload">↻ Read again</button></div>
+    <div class="mini" style="margin-bottom:10px">Every movement of the stock in one list: the warehouse shelves (counting edits, transfers, added / removed, packed orders, put-aways) and the rooms of CPH Inventory (transfers, receivings, corrections, games, sales). Old records are never deleted — choose any period. To see one product, open it in the Inventory Checker and press <b>🕘 History of this product</b>, or type its name in the filter.</div>
+    <div class="rcrow" style="gap:8px;align-items:center;flex-wrap:wrap"><label class="mini">From <input type="date" id="hkFrom" class="gsel" style="color-scheme:dark"></label><label class="mini">to <input type="date" id="hkTo" class="gsel" style="color-scheme:dark"></label><span class="chipbar" id="hkQuick"></span><div class="seg" id="hkSrc"></div></div>
+    <div class="rcrow" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px"><input id="hkQ" class="tinput" style="max-width:420px" placeholder="Filter by product, place, person, note…" autocomplete="off"><span id="hkProd"></span></div>
+    <div class="tscroll" style="max-height:74vh"><table class="ttbl" id="hkTbl"></table></div>
+  </section>
+
   <!-- ============ LOCATIONS (WHERE) ============ -->
   <section id="view-where" class="hide">
     <div class="rcrow" style="margin-bottom:12px">
@@ -552,7 +562,7 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
 const COUNT_SHEET_ID = '1DvKRxE1TwQ4TdOUPy7Va5dTOfpJ48fCDkKLqq9yKTAU';     // counting workbook — always this one
 const INVENTORY_SHEET_ID = '13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw'; // company inventory (images, barcodes)
 const DB_PATH = 'packstation/stockCount';
-const BUILD = '2026-12-11b · INVENTORY CHECKER (own file): system · Daily SOH · to pack · reserved · damaged · confirmed · available · Discrepancy Checker with editing';
+const BUILD = '2026-12-11c · INVENTORY CHECKER: 🕘 History for any period — warehouse shelves and rooms in one list, by product';
 const LS = { mirror:'cpsInv3.mirror', cat:'cpsInv3.cat', view:'cpsInv3.view', shelf:'cpsInv3.shelf' };
 const STATION_LOGO = 'https://i.postimg.cc/VkfXDqWf/images.jpg';
 const STATION_FILE = 'index.html';
@@ -1756,7 +1766,7 @@ function exportCompare(){
    ============================================================ */
 function showOnly(which){
   ['gate','load'].forEach(s=>$('#screen-'+s).classList.toggle('hide', s!==which));
-  ['count','total','where','history','compare','dc','chk','disc'].forEach(v=>$('#view-'+v).classList.toggle('hide', which!=='app' || v!==VIEW));
+  ['count','total','where','history','compare','dc','chk','disc','hist'].forEach(v=>$('#view-'+v).classList.toggle('hide', which!=='app' || v!==VIEW));
   $('#toolbar').classList.toggle('hide', which!=='app');
 }
 function setView(v){
@@ -1788,6 +1798,7 @@ function renderAll(){
   else if(VIEW==='dc') renderDC();
   else if(VIEW==='chk') renderChecker();
   else if(VIEW==='disc') renderDisc();
+  else if(VIEW==='hist') renderHist();
 }
 /* ============================================================
    DAMAGED & CONFIRMED — straight from the counted lines
@@ -2454,7 +2465,7 @@ const CK_ROOMS=[['stockroom','Stockroom'],['gamearea','Streaming Game Area'],['t
 const ckRoomName=id=>{ const r=CK_ROOMS.find(x=>x[0]===id); return r?r[1]:id; };
 const ckFb=k=>String(k).replace(/[.#$\/\[\]]/g,'_');
 let CKF={q:'',type:'',brand:'',series:'',only:'all',scope:'all',diff:true,dq:'',sort:'name',lim:300}, CK_BAL={}, CK_SUBS={}, CK_LS={p:{},at:0}, CK_ON=false, CK_OPEN=null, _ckT=null;
-const ckSoon=()=>{ clearTimeout(_ckT); _ckT=setTimeout(()=>{ if((VIEW==='chk'||VIEW==='disc')&&!ckEditing()) renderAll(); },200); };
+const ckSoon=()=>{ clearTimeout(_ckT); _ckT=setTimeout(()=>{ if((VIEW==='chk'||VIEW==='disc')&&!ckEditing()) renderAll(); },200); };      /* the History view is not redrawn by live data: it shows the period that was read */
 const ckEditing=()=>{ const a=document.activeElement; return !!(a&&a.tagName==='INPUT'&&(a.closest('.ied')||a.closest('.ckrooms'))); };
 function ckWatch(){ if(CK_ON||!db) return; CK_ON=true;
   db.ref(CPH_ROOT+'/balances').on('value',s=>{ CK_BAL=s.val()||{}; ckSoon(); },e=>toast('CPH Inventory balances could not be read: '+(e.code||e.message),'err',7000));
@@ -2526,7 +2537,7 @@ function ckShowRes(r){ if(!r) return; $('#modalHost').innerHTML='<div class="mod
 /* ---- the places of one product: warehouse shelves (the editor of Total / Compare) + the rooms of CPH INVENTORY ---- */
 function ckMount(tr,r,cols,rer){ if(!r) return; const old=tr.nextElementSibling; if(old&&old.classList.contains('brkrow')) old.remove();
   if(r.k){ OPEN_EDIT=r.k; mountEditor(tr,r.k,cols,rer); } else { const row=document.createElement('tr'); row.className='brkrow'; row.innerHTML='<td colspan="'+cols+'"><div class="mini" style="padding:6px 0">This product is not in the counting workbook, so it has no warehouse shelves here.</div></td>'; tr.after(row); }
-  const td=tr.nextElementSibling.firstElementChild; const head=document.createElement('div'); head.className='mini'; head.style.cssText='font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin:2px 0 4px'; head.textContent='🏭 Warehouse shelves'; td.insertBefore(head,td.firstChild);
+  const td=tr.nextElementSibling.firstElementChild; const head=document.createElement('div'); head.className='mini'; head.style.cssText='font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin:2px 0 4px'; head.innerHTML='🏭 Warehouse shelves <button class="btn sm ghost" data-hk style="float:right;text-transform:none;letter-spacing:0">🕘 History of this product</button>'; td.insertBefore(head,td.firstChild); head.querySelector('[data-hk]').onclick=e=>{ e.stopPropagation(); hkOpen(r); };
   td.insertAdjacentHTML('beforeend',ckRoomsHTML(r)); ckWireRooms(td,r,rer); }
 function ckDefaultKey(r){ const c=(CAT.items||[]).filter(p=>clean(p.name)===r.ck); const p=c.find(x=>norm(x.variation)==='default')||c[0]; return norm(p?p.name:r.n)+'||'+norm(p?(p.variation||'Default'):'Default'); }
 function ckRoomsHTML(r){ let h='<div class="ckrooms ied"><div class="mini" style="font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-top:6px">🗄 Rooms · CPH Inventory</div><div class="ckgrid">';
@@ -2579,6 +2590,53 @@ function ckBoot(){ $('#ckQ').addEventListener('input',e=>{ CKF.q=e.target.value;
   if(CHK_MODE){ document.body.classList.add('chkmode'); document.title='INVENTORY CHECKER · CALIPOKE STATION'; const m=$('#meName'); if(m) m.textContent='Inventory checker'; } }
 
 /* ============================================================
+   🕘 HISTORY of the Inventory Checker — warehouse shelves and rooms in one list, for ANY period.
+   Nothing is ever deleted from the two histories; the other screens only load the newest part
+   (Inventory → History: the last 1,500 lines; CPH Inventory → History: the last 6,000).
+   Here a period is read straight from the database:
+     packstation/stockCount/log   counting edits, transfers, added / removed, opened cases, packed orders, put-aways
+     packstation/inv/ledger       transfers between rooms, receivings, corrections, games, sales
+   Both lists are written with push ids, which start with the time of the record — so a period is read by key,
+   without downloading the whole history. Read-only: nothing is changed or undone from this screen.
+   ============================================================ */
+const HK_CAP=20000;
+let HK={from:'',to:'',src:'all',q:'',prod:null,rows:[],busy:false,loaded:'',lim:500,capped:false,err:''};
+const hkIso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const hkDay=(iso,end)=>{ const p=String(iso).split('-'); const d=new Date(+p[0],+p[1]-1,+p[2]); if(end) d.setHours(23,59,59,999); return d.getTime(); };
+/* the first 8 characters of a push id are its time */
+function hkPushPrefix(ts){ const C='-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz'; let n=Math.max(0,Math.floor(ts)), s=''; for(let i=0;i<8;i++){ s=C.charAt(n%64)+s; n=Math.floor(n/64); } return s; }
+function hkRange(days){ const t=new Date(), f=new Date(); f.setDate(f.getDate()-(days-1)); HK.from=hkIso(f); HK.to=hkIso(t); }
+function hkLocName(l){ if(!l) return ''; if(String(l).indexOf('sub:')===0){ const s=CK_SUBS[String(l).slice(4)]; return s?('🎲 '+(s.name||'game')):'game / sub-location'; } return l==='warehouse'?'Warehouse':ckRoomName(l); }
+const HK_KIND={transfer:'Transfer',recv:'Receiving',adjust:'Correction',sub:'Game / sub-location',sale:'Sale',openbox:'Opened box',bundle:'Bundle'};
+async function hkLoad(){ if(HK.busy||!db) return; if(!HK.from||!HK.to) hkRange(7); const a=hkDay(HK.from), b=hkDay(HK.to,true); if(b<a){ toast('The end of the period is before its start','warn'); return; }
+  HK.busy=true; HK.err=''; renderHist(); const k1=hkPushPrefix(a-864e5), k2=hkPushPrefix(b+864e5)+'~'; const out=[]; let capped=false;
+  const read=async path=>{ const s=await db.ref(path).orderByKey().startAt(k1).endAt(k2).limitToLast(HK_CAP).once('value'); const list=[]; s.forEach(c=>{ const v=c.val(); if(v&&typeof v==='object'){ v.id=c.key; list.push(v); } }); if(list.length>=HK_CAP) capped=true; return list; };
+  try{ if(HK.src!=='rooms') (await read('packstation/stockCount/log')).forEach(r=>{ const t=+r.at||0; if(t<a||t>b) return; out.push({t,src:'wh',by:r.by||'',act:(HIST_TYPES[r.type]||r.type||'')+(r.undoOf?' · undo':'')+(r.undone?' · undone':''),type:r.type,name:r.n||(r.k?nameOf(r.k):''),k:r.k||'',place:histPlaces(r),change:histChange(r),note:[r.reason==='undo'?'':r.reason,r.note&&r.type!=='status'?r.note:''].filter(Boolean).join(' — '),screen:HIST_MODE[r.mode]||r.mode||''}); });
+    if(HK.src!=='wh') (await read(CPH_ROOT+'/ledger')).forEach(e=>{ const t=+e.ts||+e.at||0; if(t<a||t>b) return; const nm=e.name||String(e.item||'').split('||')[0], va=String(e.item||'').split('||')[1]||'';
+        out.push({t,src:'rooms',by:e.by||'',act:(HK_KIND[e.kind]||e.kind||'')+(e.ch&&e.kind==='sale'&&e.ch!=='sale'?' · '+e.ch:''),type:e.kind,name:nm+(va&&va!=='default'?' · '+va:''),k:'',ck:clean(nm),place:[hkLocName(e.from)||'—',hkLocName(e.to)||'—'].join(' → '),change:(e.to&&!e.from?'+':e.from&&!e.to?'−':'')+fmt(+e.qty||0),note:e.note||'',screen:e.src==='checker'?'Inventory Checker':'CPH Inventory'}); });
+    out.sort((x,y)=>y.t-x.t); HK.rows=out; HK.capped=capped; HK.loaded=HK.from+'|'+HK.to+'|'+HK.src; HK.lim=500;
+  }catch(e){ HK.err=e.code||e.message||String(e); HK.rows=[]; }
+  HK.busy=false; renderHist(); }
+function hkFiltered(){ let l=HK.rows; if(HK.prod){ const ck=HK.prod.ck, k=HK.prod.k; l=l.filter(r=>(r.src==='wh'?(k&&r.k===k)||clean(r.name)===ck:r.ck===ck)); } const q=norm(HK.q); if(q){ const w=q.split(' '); l=l.filter(r=>{ const hay=norm([r.name,r.place,r.by,r.note,r.act,r.screen].join(' ')); return w.every(x=>hay.includes(x)); }); } return l; }
+function hkOpen(r){ HK.prod={ck:r.ck,k:r.k,n:r.n}; HK.q=''; hkRange(30); HK.src='all'; setView('hist'); hkLoad(); }
+function renderHist(){ const a=document.activeElement; if(a&&a.id==='hkQ'&&HK._drawn) { hkDraw(); return; } ckWatch(); if(!HK.from) hkRange(7);
+  if(document.activeElement!==$('#hkFrom')) $('#hkFrom').value=HK.from; if(document.activeElement!==$('#hkTo')) $('#hkTo').value=HK.to; if($('#hkQ').value!==HK.q) $('#hkQ').value=HK.q;
+  $('#hkQuick').innerHTML=[[1,'Today'],[7,'7 days'],[30,'30 days'],[90,'90 days'],[365,'1 year']].map(([d,l])=>'<button class="chip" data-d="'+d+'">'+l+'</button>').join(''); $$('#hkQuick [data-d]').forEach(b=>b.onclick=()=>{ hkRange(+b.dataset.d); hkLoad(); });
+  $('#hkSrc').innerHTML=[['all','All'],['wh','🏭 Warehouse shelves'],['rooms','🗄 Rooms & games']].map(([k,l])=>'<button data-s="'+k+'" class="'+(HK.src===k?'on':'')+'">'+l+'</button>').join(''); $$('#hkSrc [data-s]').forEach(b=>b.onclick=()=>{ HK.src=b.dataset.s; hkLoad(); });
+  $('#hkProd').innerHTML=HK.prod?'<button class="chip on" id="hkProdX" title="Show every product again">Product: '+esc(HK.prod.n)+' ✕</button>':''; const px=$('#hkProdX'); if(px) px.onclick=()=>{ HK.prod=null; renderHist(); };
+  HK._drawn=true; hkDraw(); if(!HK.busy&&HK.loaded!==HK.from+'|'+HK.to+'|'+HK.src&&!HK.err) hkLoad(); }
+function hkDraw(){ const list=hkFiltered(); const dt=t=>{ const d=new Date(t); return String(d.getMonth()+1).padStart(2,'0')+'/'+String(d.getDate()).padStart(2,'0')+'/'+d.getFullYear()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); };
+  $('#hkInfo').textContent=HK.busy?'Reading the period…':(HK.err?'Could not read: '+HK.err:fmt(list.length)+' of '+fmt(HK.rows.length)+' record(s) in the period'+(HK.capped?' · the period is very large — only the newest '+fmt(HK_CAP)+' per list were read, choose a shorter one':''));
+  let h='<thead><tr><th style="text-align:left">Time</th><th style="text-align:left">Where</th><th style="text-align:left">Action</th><th style="text-align:left">Product</th><th style="text-align:left">Place</th><th>Change</th><th style="text-align:left">By</th><th style="text-align:left">Note</th></tr></thead><tbody>';
+  if(HK.busy) h+='<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:30px">Reading…</td></tr>'; else if(!list.length) h+='<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:30px">'+(HK.rows.length?'Nothing matches the filter.':'No records in this period.')+'</td></tr>';
+  else list.slice(0,HK.lim).forEach(r=>{ h+='<tr style="cursor:default"><td style="font-family:var(--mono);white-space:nowrap">'+esc(dt(r.t))+'</td><td style="text-align:left;font-family:var(--body)">'+(r.src==='wh'?'🏭 Warehouse':'🗄 Rooms')+'<div class="mini">'+esc(r.screen)+'</div></td><td style="text-align:left;font-family:var(--body)" class="ht-'+esc(r.type||'')+'"><b>'+esc(r.act)+'</b></td><td style="text-align:left;font-family:var(--body);white-space:normal;min-width:200px">'+esc(r.name)+'</td><td style="text-align:left;font-family:var(--body);white-space:normal">'+esc(r.place)+'</td><td><b>'+esc(r.change)+'</b></td><td style="text-align:left;font-family:var(--body)">'+esc(r.by||'—')+'</td><td style="text-align:left;font-family:var(--body);white-space:normal;color:var(--muted);font-size:12.5px">'+esc(r.note)+'</td></tr>'; });
+  if(!HK.busy&&list.length>HK.lim) h+='<tr><td colspan="8" style="text-align:center;padding:14px"><button class="btn sm" id="hkMore">Show 500 more · '+fmt(list.length-HK.lim)+' hidden</button></td></tr>';
+  $('#hkTbl').innerHTML=h+'</tbody>'; const mb=$('#hkMore'); if(mb) mb.onclick=()=>{ HK.lim+=500; hkDraw(); }; }
+function hkCsv(){ const rows=[['Time','Where','Screen','Action','Product','Place','Change','By','Note']]; hkFiltered().forEach(r=>rows.push([new Date(r.t).toLocaleString('en-US'),r.src==='wh'?'Warehouse':'Rooms',r.screen,r.act,r.name,r.place,r.change,r.by,r.note]));
+  const csv=rows.map(r=>r.map(c=>{ const s=String(c==null?'':c); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }).join(',')).join('\r\n'); const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob(['﻿'+csv],{type:'text/csv;charset=utf-8'})); a.download='inventory history '+HK.from+' to '+HK.to+(HK.prod?' '+HK.prod.n.replace(/[\\/:*?"<>|]/g,'-'):'')+'.csv'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),3000); }
+function hkBoot(){ $('#hkFrom').onchange=e=>{ HK.from=e.target.value; hkLoad(); }; $('#hkTo').onchange=e=>{ HK.to=e.target.value; hkLoad(); }; $('#hkQ').addEventListener('input',e=>{ HK.q=e.target.value; HK.lim=500; hkDraw(); }); $('#hkCsv').onclick=hkCsv; $('#hkReload').onclick=()=>{ HK.loaded=''; hkLoad(); }; }
+
+/* ============================================================
    BOOT
    ============================================================ */
 function start(){
@@ -2602,7 +2660,7 @@ applyStationLogo();
 showOnly('load');
 cpaStart('inventory','Inventory','header',u=>{
   if(CHK_MODE&&u.role!=='admin'){ document.querySelectorAll('body > *').forEach(e=>{ if(e.tagName!=='SCRIPT') e.style.display='none'; }); const d=document.createElement('div'); d.style.cssText='max-width:520px;margin:60px auto;font-family:Inter,system-ui,sans-serif'; document.body.appendChild(d); CPAuth.denied(d,'Inventory Checker (admins)'); return; }
-  try{ ckBoot(); }catch(e){ console.warn(e); }
+  try{ ckBoot(); hkBoot(); }catch(e){ console.warn(e); }
   connectDB();
   loadCatalog();
   WHO=u.name; setWho(WHO); try{ localStorage.setItem(LS_STATION_NAME,WHO); }catch(e){}
