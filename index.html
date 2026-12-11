@@ -1112,7 +1112,7 @@ const INVENTORY_SHEET_URL = 'https://docs.google.com/spreadsheets/d/13vYpuca93GK
 /* >>> EXTERNAL MODES — modes that live in their own file and open in a new tab.
        Drop the real module in place of the stub, keep the file next to index.html,
        and keep the file name here in sync. <<< */
-const EXTERNAL_MODES = { avgcost:'avg-cost.html', fuggler:'fuggler-inventory.html',
+const EXTERNAL_MODES = { avgcost:'avg-cost.html', fuggler:'fuggler-inventory.html', checker:'inventory-checker.html',
   labels:    'barcode-labels.html',
   inventory: 'inventory.html',
   stockup:   'stock-up-report.html',
@@ -1131,7 +1131,7 @@ const EXTERNAL_MODES = { avgcost:'avg-cost.html', fuggler:'fuggler-inventory.htm
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-12-10a · 🔒 reserved: units held for DollDrop games and left to pack are shown next to the stock (Guidebook, Pick & Pack) · a shift with DollDrop ends the hold of the earlier stream';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-11b · new mode for admins: 🔎 INVENTORY CHECKER (system · Daily SOH · to pack · reserved · damaged · confirmed · available) with the Discrepancy Checker';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -2842,6 +2842,7 @@ const MODES=[
   {icon:'🔢', name:'INVENTORY',         desc:'Count shelves together live · totals vs expected · transfers', ext:'inventory', ready:true, feat:'inventory'},
   {icon:'📈', name:'STOCK UP REPORT',   desc:'Count OP / Pokemon JP / CN stock and build a restock report', ext:'stockup', ready:true, feat:'stockup'},
   {icon:'📊', name:'ANALYZER',          desc:'Sales analytics by item, category and platform', ext:'analyzer', ready:true, feat:'analyzer'},
+  {icon:'🔎', name:'INVENTORY CHECKER', desc:'Every product: system, Daily SOH, to pack, reserved, damaged, confirmed, available · discrepancies with editing (admins)', ext:'checker', ready:true, feat:'checker'},
   {icon:'💲', name:'AVERAGE COST', desc:'Average cost by month — Daily SOH + Shipment Tracker (admins)', ext:'avgcost', ready:true, feat:'avgcost'},
   {icon:'🧾', name:'SUPPLIER TRACKER',  desc:'Supplier orders and shipments — read-only, password protected', ext:'supplier', ready:true, feat:'supplier'},
   {icon:'⏱️', name:'KPI TRACKING',       desc:'Packing speed, order lifecycle, packer performance', ext:'kpi', ready:true, feat:'kpi'},
