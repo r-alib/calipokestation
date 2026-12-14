@@ -91,11 +91,11 @@ table.two tr.warnrow td{background:#221d0d} table.two tr.warnrow td:first-child{
        key = product name || variation (lower case; "Default" and empty are the same).
      Google script (Apps Script web app, see order-prep-script.txt): copies the import template for a date and
        writes new rules into the rules workbook. This page can only READ Google Sheets by itself.
-     Labels → Orders tab: Daily Shipment .xlsx (Walmart / Best Buy) + label PDFs → order lines with the full tracking id
+     Labels → Orders tab: Daily Shipment .xlsx (Walmart / Best Buy / TCG Player / TikTok Shop) + label PDFs → order lines with the full tracking id
        (read in the browser, nothing stored; "Send to Orders" writes days/{day}/{pid}/rows).
    Read-only: inventory sheet (names, variations, UPC = column E, qty = column G).
    ============================================================ */
-const BUILD='2026-12-09a';
+const BUILD='2026-12-14a';
 const INVENTORY_SHEET_ID='13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw';
 const DEFAULT_RULES_URL='https://docs.google.com/spreadsheets/d/1ubC3c480zV34fXsWxgZvXTxth-PGEb3g9hfKr8gKoAA/edit';
 const DEFAULT_TEMPLATE_URL='https://docs.google.com/spreadsheets/d/1zao37QlGKfcK9EpPWo84pr9KhhIY0xL2eVKPmDHZpkk/edit';
@@ -475,6 +475,9 @@ function openSettings(){ const draw=()=>{ const list=platList(true);
    that survived in Excel. Nothing is guessed: a line without a readable label keeps an empty tracking id.
    TCG Player is different: its labels have no packing slip and its report has no tracking column, so an order is
    tied to a label by the buyer's name (the ZIP code and the street tell namesakes apart).
+   TikTok Shop (TikTok, TikTok 2, DollDrop, SugarPop…): the label itself is a picture, but the packing slip printed after it
+   carries the order id and the full tracking number. One slip = one package; it names the first order of the package only,
+   so the other orders of the package are found by the Package ID column of the report.
    ============================================================ */
 const LM=(()=>{
   const nrm=v=>String(v==null?'':v).trim().toLowerCase().replace(/\s+/g,' ');
@@ -496,6 +499,12 @@ const LM=(()=>{
   function parsePage(items){ const its=[]; items.forEach(i=>{ const s=(i.str||'').trim(); if(s) its.push({x:i.transform[4],y:i.transform[5],s}); }); if(!its.length) return {kind:'blank'};
     const find=re=>its.find(i=>re.test(i.s))||null;
     const rightOf=(a,dy)=>its.filter(b=>b!==a&&Math.abs(b.y-a.y)<=dy&&b.x>a.x+5).sort((p,q)=>p.x-q.x)[0]||null;
+    /* TikTok Shop packing slip: "Order ID: 5777…", "Tracking number:" + value, "Qty Total:" + value */
+    { const oi=its.find(i=>/^Order ID:?/i.test(i.s));
+      if(oi&&!find(/^Order #/i)){ const val=(a,re)=>{ if(!a) return ''; const m=re.exec(a.s); if(m&&m[1]) return m[1].trim(); const v=rightOf(a,3.5); return v?v.s.trim():''; };
+        const order=val(oi,/^Order ID\s*:\s*(\S+)/i);
+        if(/^\d{10,}$/.test(order)){ const tr=val(find(/^Tracking number:?/i),/^Tracking number\s*:\s*(\S.*)$/i).replace(/\s+/g,''), qt=val(find(/^Qty Total:?/i),/^Qty Total\s*:\s*(\d+)/i), by=find(/^Buyer ID:/i), nk=find(/^Buyer Nickname:/i);
+          return {kind:'ttslip',order,tracking:tr,qty:/^\d+$/.test(qt)?+qt:null,name:nk?nk.s.replace(/^Buyer Nickname:\s*/i,''):by?by.s.replace(/^Buyer ID:\s*/i,''):''}; } } }
     const ol=find(/^Order #/i);
     if(ol||find(/^Packing Slip$/i)){ const out={kind:'slip',order:null,shipTo:null,skus:[]};
       if(ol){ const m=/^Order #\s*:?\s*(\S+)/i.exec(ol.s); if(m) out.order=m[1]; else { const v=rightOf(ol,3.5); if(v) out.order=v.s.split(/\s+/)[0]; } }
@@ -530,20 +539,24 @@ const LM=(()=>{
     pageLists.forEach(pages=>{ let cur=null; pages.forEach(pg=>{
       if(pg.kind==='label'){ cur={tracking:pg.tracking,carrier:pg.carrier,name:pg.name,to:pg.to||'',zip:pg.zip||'',street:pg.street||'',file:pg.file,page:pg.page,orders:[],skus:[],shipTo:null}; all.push(cur); }
       else if(pg.kind==='blank'){ cur={tracking:null,image:true,file:pg.file,page:pg.page,orders:[],skus:[],shipTo:null}; all.push(cur); }
+      else if(pg.kind==='ttslip'){ if(cur&&cur.image&&!cur.orders.length) all.splice(all.indexOf(cur),1);      // the label before it is a picture — expected for TikTok
+        const same=all.find(l=>l.tt&&l.orders[0]===pg.order&&l.tracking===(pg.tracking||null)); if(same) dup++; else all.push({tt:true,tracking:pg.tracking||null,carrier:'',name:pg.name,to:'',zip:'',street:'',file:pg.file,page:pg.page,orders:[pg.order],skus:[],shipTo:pg.name,qty:pg.qty}); cur=null; }
       else if(pg.kind==='slip'){ if(!cur){ cur={tracking:null,file:pg.file,page:pg.page,orders:[],skus:[],shipTo:null}; all.push(cur); } if(pg.order&&!cur.orders.includes(pg.order)) cur.orders.push(pg.order); if(pg.shipTo&&!cur.shipTo) cur.shipTo=pg.shipTo; cur.skus.push(...pg.skus); } }); });
     const seen={}, labels=[], pictures=[];
-    all.forEach(l=>{ if(!l.tracking){ if(l.orders.length) pictures.push(l); return; } const s=seen[l.tracking]; if(s){ dup++; l.orders.forEach(o=>{ if(!s.orders.includes(o)) s.orders.push(o); }); return; } seen[l.tracking]=l; labels.push(l); });
+    all.forEach(l=>{ if(!l.tracking){ if(l.orders.length) pictures.push(l); return; } const s=seen[l.tracking]; if(s){ if(!(l.tt&&s.tt)) dup++; l.orders.forEach(o=>{ if(!s.orders.includes(o)) s.orders.push(o); }); return; } seen[l.tracking]=l; labels.push(l); });
     return {labels,pictures,duplicates:dup,blanks:all.filter(l=>l.image&&!l.orders.length).length}; }
 
   /* ---- workbook: find the order tab and its columns ---- */
   const FORMATS={walmart:{order:'order #',tracking:'tracking #',label:'Walmart'},bestbuy:{order:'order number',tracking:'tracking number',label:'Best Buy'},
-    tcg:{order:'order #',needs:['first name','last name','product name'],label:'TCG Player'}};      // no tracking column: matched by the buyer's name
-  function findTable(sheets){ const seen=[];
+    tcg:{order:'order #',needs:['first name','last name','product name'],label:'TCG Player'},
+    tiktok:{order:'order id',needs:['tracking id','product name','quantity'],label:'TikTok Shop'}};      // TikTok, TikTok 2, DollDrop, SugarPop… — the same report      // no tracking column: matched by the buyer's name
+  function findTable(sheets,all){ const seen=[], found=[];
     for(const sh of sheets){ const hi=sh.rows.findIndex(r=>r.filter(c=>String(c==null?'':c).trim()).length>=2); if(hi<0||hi>9){ seen.push(sh.name); continue; }
       const H={}; sh.rows[hi].forEach((c,i)=>{ const t=nrm(c); if(t&&H[t]==null) H[t]=i; });
-      for(const f in FORMATS){ const F=FORMATS[f]; if(H[F.order]!=null&&(F.tracking?H[F.tracking]!=null:F.needs.every(n=>H[n]!=null))) return {format:f,name:sh.name,H,head:hi,rows:sh.rows}; }
-      seen.push(sh.name); }
-    const e=new Error('No tab with "Order #" + "Tracking #" (Walmart), "Order number" + "Tracking number" (Best Buy) or "Order #" + "First Name" + "Last Name" + "Product Name" (TCG Player) was found. Tabs checked: '+(seen.join(', ')||'none')+'.'); e.user=true; throw e; }
+      for(const f in FORMATS){ const F=FORMATS[f]; if(H[F.order]!=null&&(F.tracking?H[F.tracking]!=null:F.needs.every(n=>H[n]!=null))) { const T={format:f,name:sh.name,H,head:hi,rows:sh.rows}; if(all){ if(!found.length||found[0].format===f) found.push(T); break; } return T; } }
+      if(!all||!found.some(t=>t.name===sh.name)) seen.push(sh.name); }
+    if(found.length) return found;
+    const e=new Error('No tab with "Order #" + "Tracking #" (Walmart), "Order number" + "Tracking number" (Best Buy) "Order #" + "First Name" + "Last Name" + "Product Name" (TCG Player) or "Order ID" + "Tracking ID" + "Product Name" + "Quantity" (TikTok Shop) was found. Tabs checked: '+(seen.join(', ')||'none')+'.'); e.user=true; throw e; }
   const isNum=v=>typeof v==='number'&&isFinite(v);
   const txt=v=>isNum(v)?(Number.isInteger(v)&&Math.abs(v)<1e21?v.toLocaleString('fullwide',{useGrouping:false}):String(v)):String(v==null?'':v).trim();
   const ref=l=>({tracking:l.tracking,name:l.name||l.shipTo||'',order:l.orders[0]||'',file:l.file,page:l.page});
@@ -630,9 +643,54 @@ const LM=(()=>{
     return {lines,issues,notes,shipments:orders.length,matched:orders.filter(o=>o.label).length,byName:true,blanks:lab.blanks,
       unused:lab.labels.filter(l=>!used[l.tracking]).map(ref), pictures:[]}; }
 
+  /* TikTok Shop: "To ship" export — one row per order line; several orders of one buyer travel in one package (Package ID).
+     The slip gives order id → full tracking number. Excel keeps most TikTok numbers as text, but the 22-digit USPS ones
+     are shortened — those are restored from the slip and checked against the digits that survived. */
+  function matchTikTok(T,lab){ const H=T.H, cO=H['order id'], cT=H['tracking id'], cP=H['package id'], cI=H['product name'], cV=H['variation'], cQ=H['quantity'], cSt=H['order status'], cN=H['buyer username']!=null?H['buyer username']:H['buyer nickname']!=null?H['buyer nickname']:H['recipient'];
+    const sci=v=>/^\d(\.\d+)?E\+\d+$/i.test(v), up=v=>String(v).replace(/\s+/g,'').toUpperCase();
+    const byOrder={}; lab.labels.forEach(l=>l.orders.forEach(o=>{ (byOrder[o]=byOrder[o]||[]).push(l); }));
+    const noTrack=lab.pictures.filter(l=>l.tt); const packs=[], map={}, lines=[], notes=[];
+    T.rows.forEach((r,i)=>{ if(i<=T.head) return; const ov=r[cO]; let order=txt(ov); if(!order) return; let lossy=null;
+      if(isNum(ov)){ const pn=parseNum(ov); if(pn){ if(pn.exact) order=pn.digits; else lossy=pn; } } else if(sci(order)) lossy=parseNum(order);
+      if(!lossy&&!/^\d{6,}$/.test(order)) return;                                                  // the row of column descriptions under the header, totals
+      const name=cN!=null?txt(r[cN]):'';
+      if(cSt!=null&&/cancel/i.test(txt(r[cSt]))){ notes.push({t:'canceled',order,name,row:i+1}); return; }
+      const tv=r[cT], tt=txt(tv); let exact='', num=null;
+      if(isNum(tv)||sci(tt)){ num=parseNum(tv); if(num&&num.exact){ exact=num.digits; num=null; } } else if(tt!=='') exact=up(tt);
+      const pk=cP!=null?txt(r[cP]):''; const key=pk?'p:'+pk:exact?'t:'+exact:'o:'+order;
+      let g=map[key]; if(!g){ g=map[key]={pack:pk,orders:[],lossyIds:[],rows:[],lines:[],name,qty:0,exact:[],nums:[]}; packs.push(g); }
+      if(lossy) g.lossyIds.push(lossy); else if(!g.orders.includes(order)) g.orders.push(order);
+      if(exact&&!g.exact.includes(exact)){ g.exact.push(exact); g.raw=g.raw||(num===null&&!isNum(tv)?tt.replace(/\s+/g,''):exact); } if(num) g.nums.push(num); if(!exact&&!num) g.empty=true;
+      const ln={row:i+1,order,item:cI!=null?txt(r[cI]):'',variation:cV!=null?txt(r[cV]):'',qty:cQ!=null?txt(r[cQ]):'',tracking:'',why:''}; g.qty+=parseInt(ln.qty,10)||0; g.lines.push(ln); g.rows.push(i+1); lines.push(ln); });
+    const fits=(g,l)=>g.exact.every(e=>e===up(l.tracking))&&g.nums.every(n=>agrees(l.tracking,n));
+    const used={}; const take=(g,l)=>{ g.label=l; used[l.tracking]=(used[l.tracking]||0)+1; };
+    /* 1. the slip names an order of the package */
+    packs.forEach(g=>{ let c=[]; g.orders.forEach(o=>(byOrder[o]||[]).forEach(l=>{ if(!c.includes(l)) c.push(l); }));
+      g.lossyIds.forEach(n=>lab.labels.forEach(l=>{ if(l.tt&&l.orders.some(o=>agrees(o,n))&&!c.includes(l)) c.push(l); }));
+      if(c.length>1){ const f=c.filter(l=>fits(g,l)); if(f.length) c=f; }
+      g.cands=c; if(c.length===1) take(g,c[0]); else if(c.length>1) g.fail='ambiguous'; });
+    /* 2. no slip for the package: a complete number in the workbook is kept; a shortened one may still fit exactly one unused slip */
+    const rest=packs.filter(g=>!g.label&&!g.fail);
+    rest.forEach(g=>{ if(g.exact.length===1&&!g.nums.length&&!g.empty){ g.kept=g.raw||g.exact[0]; const l=lab.labels.find(x=>up(x.tracking)===g.exact[0]); if(l) used[l.tracking]=(used[l.tracking]||0)+1; notes.push({t:'kept',order:g.orders[0]||'',name:g.name,tracking:g.kept,verified:!!l}); return; }
+      if(g.exact.length>1){ g.fail='mismatch'; g.cands=[]; return; }
+      g.cands=g.nums.length?lab.labels.filter(l=>!used[l.tracking]&&fits(g,l)):[]; g.wait=true; });
+    for(let again=true;again;){ again=false; rest.forEach(g=>{ if(!g.wait||g.label) return; const left=g.cands.filter(l=>!used[l.tracking]); if(left.length===1&&!rest.some(o=>o!==g&&o.wait&&!o.label&&o.cands.includes(left[0]))){ take(g,left[0]); notes.push({t:'bynum',order:g.orders[0]||'',name:g.name,tracking:left[0].tracking}); again=true; } }); }
+    rest.forEach(g=>{ if(g.wait&&!g.label){ const left=g.cands.filter(l=>!used[l.tracking]); g.cands=left; g.fail=left.length>1?'ambiguous':g.orders.some(o=>noTrack.some(l=>l.orders.includes(o)))?'sliptrack':'nolabel'; } });
+    const issues=[];
+    packs.forEach(g=>{ const l=g.label, t=l?l.tracking:(g.kept||''); g.lines.forEach(ln=>{ ln.tracking=t; if(g.fail) ln.why=g.fail; });
+      if(l){ if(!fits(g,l)) notes.push({t:'differs',order:g.orders[0]||'',name:g.name,tracking:l.tracking,was:g.raw||g.exact[0]||(g.nums[0]?g.nums[0].digits+'…':'')});
+        if(l.tt&&l.qty!=null&&cP!=null&&g.pack&&l.qty!==g.qty) notes.push({t:'qty',order:l.orders[0],name:g.name,slip:l.qty,sheet:g.qty,tracking:l.tracking}); }
+      if(g.fail) issues.push({rows:g.rows,order:g.orders[0]||g.lines[0].order,orders:g.lines.map(x=>x.order),name:g.name,reason:g.fail,left:g.nums[0]?g.nums[0].digits+'…':'',cands:(g.cands||[]).map(ref),pic:null}); });
+    return {lines,issues,notes,shipments:packs.length,matched:packs.filter(g=>g.label||g.kept).length,bySlip:packs.filter(g=>g.label).length,packages:cP!=null,noPack:cP==null,
+      unused:lab.labels.filter(l=>!used[l.tracking]).map(ref), pictures:[], slipsNoTrack:noTrack.length}; }
+
   /* sheets: [{name, rows:[[cell…]…]}] (cells as SheetJS gives them with raw:true); pageLists: results of readPdf */
-  function match(sheets,pageLists){ const T=findTable(sheets); const lab=buildLabels(pageLists);
+  function match(sheets,pageLists,tabName){ const Ts=findTable(sheets,true); let T=Ts[0]; const lab=buildLabels(pageLists);
     if(!lab.labels.length&&!lab.pictures.length){ const e=new Error('No labels were found in the PDFs. Check that these are the label files for this workbook'+(lab.blanks?' — '+lab.blanks+' page(s) have no text (labels saved as pictures cannot be read)':'')+'.'); e.user=true; throw e; }
+    if(T.format==='tiktok'){ /* a TikTok workbook often has the full export and the day's tab side by side: the tab the slips cover best is taken */
+      const all=Ts.map(t=>({T:t,res:matchTikTok(t,buildLabels(pageLists))})); let best=all.find(a=>a.T.name===tabName);
+      if(!best) all.forEach(a=>{ const sc=x=>x.res.shipments?x.res.bySlip/x.res.shipments:0; if(!best||sc(a)>sc(best)+1e-9) best=a; });
+      return Object.assign(best.res,{format:'tiktok',platform:FORMATS.tiktok.label,tab:best.T.name,labels:lab.labels.length,duplicates:lab.duplicates,tabs:all.map(a=>({name:a.T.name,shipments:a.res.shipments,bySlip:a.res.bySlip,lines:a.res.lines.length}))}); }
     const res=T.format==='walmart'?matchWalmart(T,lab):T.format==='tcg'?matchTcg(T,lab):matchBestBuy(T,lab);
     return Object.assign(res,{format:T.format,platform:FORMATS[T.format].label,tab:T.name,labels:lab.labels.length,duplicates:lab.duplicates}); }
   return {readPdf,match,parseNum,agrees,parsePage};
@@ -641,7 +699,7 @@ const LM=(()=>{
 /* ---------------- LABELS → ORDERS tab ---------------- */
 if(window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 const LB_COLS=['Tracking ID','Item Name','Variation','Quantity','Order Number'];
-const LB_WHY={noname:'no label with this buyer\'s name in the PDFs',samename:'several labels or several buyers have this name and the address does not tell them apart',nolabel:'no label for this order in the PDFs',mismatch:'the label number does not match the digits left in Excel',ambiguous:'several labels fit and the slip items do not tell them apart',picture:'the label is a picture — its number cannot be read'};
+const LB_WHY={sliptrack:'the packing slip of this order has no tracking number on it',noname:'no label with this buyer\'s name in the PDFs',samename:'several labels or several buyers have this name and the address does not tell them apart',nolabel:'no label for this order in the PDFs',mismatch:'the label number does not match the digits left in Excel',ambiguous:'several labels fit and the slip items do not tell them apart',picture:'the label is a picture — its number cannot be read'};
 let LB={xlsx:null,pdfs:[],busy:false,prog:'',pct:0,res:null,err:'',target:'',secs:0};
 const fsize=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';
 const rowRuns=rows=>{ const out=[]; let s=rows[0], p=rows[0]; for(let i=1;i<=rows.length;i++){ if(rows[i]===p+1){ p=rows[i]; continue; } out.push(s===p?String(s):s+'–'+p); s=p=rows[i]; } return out.join(', '); };
@@ -661,10 +719,14 @@ async function lbRun(){ if(LB.busy||!LB.xlsx||!LB.pdfs.length) return;
     cur=null; lbProgress('Matching orders to labels…',94); await tick();
     let wb; try{ wb=XLSX.read(await LB.xlsx.arrayBuffer(),{type:'array'}); }catch(e){ const er=new Error('The workbook could not be opened. Save it as .xlsx in Excel and try again.'); er.user=true; throw er; }
     const sheets=wb.SheetNames.map(n=>({name:n,rows:XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:'',range:0})}));
-    LB.res=LM.match(sheets,lists); LB.secs=((Date.now()-t0)/1000).toFixed(1);
-    const tp=platList(true).find(p=>norm(p.name)===norm(LB.res.platform)); LB.target=tp?tp.id:'';
+    LB.sheets=sheets; LB.lists=lists; LB.res=LM.match(sheets,lists); LB.secs=((Date.now()-t0)/1000).toFixed(1); LB.target=lbGuess();
   }catch(e){ LB.err=cur?'Could not read '+cur.name+'. The PDF may be damaged or password protected.':(e&&e.user?e.message:'Something went wrong: '+((e&&e.message)||e)); }
   LB.busy=false; if(tab==='labels') renderLabels(); }
+/* which platform of the Orders tab the lines go to: TikTok accounts share one report format, so the account is read from the file name ("DollDrop Daily Shipment…") */
+function lbGuess(){ const res=LB.res, list=platList(true), al=v=>String(v||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+  if(res.format!=='tiktok'){ const tp=list.find(p=>norm(p.name)===norm(res.platform)); return tp?tp.id:''; }
+  const f=al(LB.xlsx.name.replace(/\.xlsx$/i,'')); const hit=list.filter(p=>al(p.name)&&f.includes(al(p.name))).sort((a,b)=>al(b.name).length-al(a.name).length)[0]; return hit?hit.id:''; }
+function lbTab(name){ if(LB.busy||!LB.sheets) return; try{ LB.res=LM.match(LB.sheets,LB.lists,name); }catch(e){ LB.err=e&&e.user?e.message:String(e); } renderLabels(); }
 const lbRows=()=>LB.res.lines.map(l=>[l.tracking,l.item,l.variation,l.qty,l.order]);
 function lbExport(){ const rows=[LB_COLS].concat(lbRows().map(r=>[r[0],r[1],r[2],/^\d+$/.test(String(r[3]))?+r[3]:r[3],r[4]])); const ws=XLSX.utils.aoa_to_sheet(rows);
   for(let r=1;r<rows.length;r++) [0,4].forEach(c=>{ const a=XLSX.utils.encode_cell({r,c}); ws[a]={t:'s',v:String(rows[r][c]),z:'@'}; });
@@ -682,29 +744,35 @@ function lbSend(){ const res=LB.res, pid=LB.target, p=PLATFORMS[pid]; if(!p){ to
   d.dataset.keep='1'; d.querySelector('#lsX').onclick=()=>{ closeModal(); render(); }; d.querySelector('#lsRep').onclick=()=>go('replace'); const a=d.querySelector('#lsAdd'); if(a) a.onclick=()=>go('add'); }
 function renderLabels(){ const body=$('#body'); const ready=LB.xlsx&&LB.pdfs.length; const files=(LB.xlsx?[LB.xlsx]:[]).concat(LB.pdfs);
   let h='<div class="card"><div class="row"><h2 style="margin:0;font-family:var(--disp)">Labels → Orders</h2><span class="mini">Builds the order lines with full tracking ids from a Daily Shipment workbook and its label PDFs.</span></div>'+
-    '<div class="lbplat"><span class="mini" style="align-self:center"><b>Works for</b></span>'+[['Walmart','label + packing slip → order number','walmart'],['Best Buy','label + packing slip → order number','bestbuy'],['TCG Player','bare label → buyer name + ZIP','tcg']].map(p=>'<div class="lbp'+(LB.res&&LB.res.format===p[2]?' on':'')+'"><b>'+p[0]+'</b><span>'+p[1]+'</span></div>').join('')+'<span class="mini" style="align-self:center">The platform is recognised from the workbook. Other platforms: load the sales report on the Orders tab.</span></div>'+
+    '<div class="lbplat"><span class="mini" style="align-self:center"><b>Works for</b></span>'+[['Walmart','label + packing slip → order number','walmart'],['Best Buy','label + packing slip → order number','bestbuy'],['TCG Player','bare label → buyer name + ZIP','tcg'],['TikTok Shop','TikTok · TikTok 2 · DollDrop · SugarPop… — packing slip → order id + package','tiktok']].map(p=>'<div class="lbp'+(LB.res&&LB.res.format===p[2]?' on':'')+'"><b>'+p[0]+'</b><span>'+p[1]+'</span></div>').join('')+'<span class="mini" style="align-self:center">The platform is recognised from the workbook. Other platforms: load the sales report on the Orders tab.</span></div>'+
     '<div class="dropz" id="lbDrop"><div class="row"><b>Drop the Daily Shipment .xlsx and the label PDFs here</b><span class="mini">one workbook · every label PDF for it (several are fine) · read in this browser, nothing is uploaded</span><div class="spacer"></div><button class="btn" id="lbPick" '+(LB.busy?'disabled':'')+'>Choose files</button><button class="btn danger" id="lbClear" '+(LB.busy||!(files.length||LB.res||LB.err)?'disabled':'')+' title="Remove the files and the result to start with new files">✕ Clear</button><input type="file" id="lbFile" multiple accept=".xlsx,.pdf" class="hide"></div>'+
     (files.length?'<div class="flist">'+files.map((f,i)=>'<div class="frow"><span class="badge '+(f===LB.xlsx?'ok':'info')+'">'+(f===LB.xlsx?'XLSX':'PDF')+'</span><span class="fname">'+esc(f.name)+'</span><span class="mini">'+fsize(f.size)+'</span><button class="btn sm ghost" data-rm="'+i+'" '+(LB.busy?'disabled':'')+' title="Remove">✕</button></div>').join('')+'</div>':'')+'</div>'+
     '<div class="row" style="margin-top:12px"><button class="btn primary" id="lbGo" '+(ready&&!LB.busy?'':'disabled')+'>'+(LB.res?'⟳ Match again':'▶ Match labels')+'</button><span class="mini">'+(LB.busy?'':ready?'Ready: 1 workbook, '+LB.pdfs.length+' PDF.':!LB.xlsx&&!LB.pdfs.length?'Add one .xlsx and at least one PDF.':!LB.xlsx?'Add the .xlsx workbook.':'Add at least one label PDF.')+'</span>'+
     (LB.busy?'<div class="pbar"><i id="lbProgB" style="width:'+LB.pct+'%"></i></div><span class="mini" id="lbProgT">'+esc(LB.prog)+'</span>':'')+'</div>'+
     (LB.err?'<div class="note err">'+esc(LB.err)+'</div>':'')+
-    '<p class="mini" style="margin:12px 0 0"><b>Walmart, Best Buy:</b> each label must be followed by its packing slip in the PDF, the way ShipStation prints them; every number is checked against the digits that survived in Excel. Canceled Best Buy lines are left out. <b>TCG Player:</b> the workbook tab with Order #, First Name, Last Name and Product Name (“Orders by Item”) and the plain USPS labels; an order gets the label with the same buyer name, and the ZIP code and street number tell namesakes apart. A line without a readable label keeps an empty tracking id and is never guessed.</p></div>';
+    '<p class="mini" style="margin:12px 0 0"><b>Walmart, Best Buy:</b> each label must be followed by its packing slip in the PDF, the way ShipStation prints them; every number is checked against the digits that survived in Excel. Canceled Best Buy lines are left out. <b>TCG Player:</b> the workbook tab with Order #, First Name, Last Name and Product Name (“Orders by Item”) and the plain USPS labels; an order gets the label with the same buyer name, and the ZIP code and street number tell namesakes apart. <b>TikTok Shop</b> (TikTok, TikTok 2, DollDrop, SugarPop and the other TikTok accounts): the “To ship” export with Order ID, Tracking ID, Package ID, Product Name and Quantity, and the label PDF printed with packing slips. The slip gives the full tracking number of the package; every order with the same Package ID gets it, and the slip’s “Qty Total” is compared with the workbook. Canceled lines are left out. If the workbook has several order tabs, the one the slips cover best is used — it can be changed after matching. A line without a readable label keeps an empty tracking id and is never guessed.</p></div>';
   const res=LB.res;
-  if(res){ const bad=res.lines.filter(l=>!l.tracking), units=res.lines.reduce((a,l)=>a+int(l.qty),0); const whyOf={}; res.issues.forEach(u=>{ whyOf[u.order]=u; });
+  if(res){ const bad=res.lines.filter(l=>!l.tracking), units=res.lines.reduce((a,l)=>a+int(l.qty),0); const whyOf={}; res.issues.forEach(u=>{ (u.orders||[u.order]).forEach(o=>{ whyOf[o]=u; }); });
     const byReason={}; res.issues.forEach(u=>{ (byReason[u.reason]=byReason[u.reason]||[]).push(u); }); const more=(arr,n,f)=>arr.slice(0,n).map(f).join(' · ')+(arr.length>n?' · +'+(arr.length-n)+' more':'');
-    const N=res.notes, shared=N.filter(n=>n.t==='shared'), byaddr=N.filter(n=>n.t==='byaddr'), zips=N.filter(n=>n.t==='zip'), kept=N.filter(n=>n.t==='kept'), bysku=N.filter(n=>n.t==='bysku'||n.t==='byelim'), canc=N.filter(n=>n.t==='canceled'), names=N.filter(n=>n.t==='name');
-    h+='<div class="card"><div class="row"><div class="kvs"><div class="kv"><div class="n">'+esc(res.platform)+'</div><div class="l">tab '+esc(res.tab)+'</div></div><div class="kv"><div class="n">'+res.lines.length+'</div><div class="l">lines</div></div><div class="kv '+(res.matched===res.shipments?'ok':'')+'"><div class="n">'+res.matched+' / '+res.shipments+'</div><div class="l">'+(res.byName?'orders':'shipments')+' matched</div></div><div class="kv"><div class="n">'+res.labels+'</div><div class="l">labels read</div></div><div class="kv"><div class="n">'+fmt(units)+'</div><div class="l">units</div></div><div class="kv '+(bad.length?'err':'ok')+'"><div class="n">'+bad.length+'</div><div class="l">lines without tracking</div></div></div><div class="spacer"></div>'+
+    const N=res.notes, shared=N.filter(n=>n.t==='shared'), byaddr=N.filter(n=>n.t==='byaddr'), zips=N.filter(n=>n.t==='zip'), kept=N.filter(n=>n.t==='kept'), bysku=N.filter(n=>n.t==='bysku'||n.t==='byelim'), canc=N.filter(n=>n.t==='canceled'), names=N.filter(n=>n.t==='name'), differs=N.filter(n=>n.t==='differs'), qtys=N.filter(n=>n.t==='qty'), bynum=N.filter(n=>n.t==='bynum');
+    h+='<div class="card"><div class="row"><div class="kvs"><div class="kv"><div class="n">'+esc(res.platform)+'</div><div class="l">tab '+esc(res.tab)+'</div></div><div class="kv"><div class="n">'+res.lines.length+'</div><div class="l">lines</div></div><div class="kv '+(res.matched===res.shipments?'ok':'')+'"><div class="n">'+res.matched+' / '+res.shipments+'</div><div class="l">'+(res.byName?'orders':res.format==='tiktok'?'packages':'shipments')+' matched</div></div><div class="kv"><div class="n">'+res.labels+'</div><div class="l">'+(res.format==='tiktok'?'slips read':'labels read')+'</div></div><div class="kv"><div class="n">'+fmt(units)+'</div><div class="l">units</div></div><div class="kv '+(bad.length?'err':'ok')+'"><div class="n">'+bad.length+'</div><div class="l">lines without tracking</div></div></div><div class="spacer"></div>'+
       '<select class="sel" id="lbTarget" title="Platform on the Orders tab"><option value="">— platform —</option>'+platList(true).map(p=>'<option value="'+p.id+'"'+(p.id===LB.target?' selected':'')+'>'+esc(p.name)+(p.hidden?' (hidden)':'')+'</option>').join('')+'</select><button class="btn primary" id="lbSend">➜ Send to Orders · '+esc(usDate(DAY))+'</button><button class="btn" id="lbCopy">📋 Copy table</button><button class="btn" id="lbXlsx">⬇ .xlsx</button></div>'+
+      (res.tabs&&res.tabs.length>1?'<div class="note"><div class="row" style="gap:8px"><span>This workbook has <b>'+res.tabs.length+'</b> order tabs. Used:</span><select class="sel" id="lbTabSel">'+res.tabs.map(t=>'<option value="'+esc(t.name)+'"'+(t.name===res.tab?' selected':'')+'>'+esc(t.name)+' — '+t.lines+' line(s), '+t.bySlip+' of '+t.shipments+' package(s) have a slip</option>').join('')+'</select><span class="mini">the tab the slips cover best is taken first</span></div></div>':'')+
       (res.issues.length?'<div class="note err">✗ '+res.issues.length+' of '+res.shipments+' shipment(s) have no tracking id — the lines are highlighted below.'+Object.keys(byReason).map(k=>'<div style="margin-top:6px"><b>'+byReason[k].length+'</b> — '+esc(LB_WHY[k])+((k==='nolabel'||k==='noname')&&byReason[k].length>1?' (a label file is probably missing)':'')+': workbook row(s) '+esc(rowRuns(byReason[k].reduce((a,u)=>a.concat(u.rows),[]).sort((a,b)=>a-b)))+'</div>').join('')+'</div>'
         :'<div class="note" style="border-color:#2a4a36;background:#11211a;color:var(--ok)">✓ All '+res.shipments+' shipment(s) have a full tracking id'+(!res.unused.length&&res.labels===res.shipments?' — '+res.labels+' label(s), matched one to one.':'.')+' Done in '+LB.secs+' s.</div>')+
       (res.unused.length?'<div class="note warn"><b>'+res.unused.length+' label(s) with no line in the workbook</b> ('+(res.byName?'no order with this buyer name in the .xlsx':'the order is in the PDFs but not in the .xlsx')+'): '+more(res.unused,25,u=>esc(u.name)+(u.order?' · '+esc(u.order):'')+' · <span class="mono">'+esc(u.tracking)+'</span> <span class="mini">('+esc(u.file)+', p. '+u.page+')</span>')+'</div>':'')+
       (res.pictures.length?'<div class="note warn"><b>'+res.pictures.length+' label(s) saved as pictures</b> (no text on the label page; the order comes from the slip after it): '+more(res.pictures,25,u=>esc(u.name)+' · '+esc(u.order)+' <span class="mini">('+esc(u.file)+', p. '+u.page+')</span> — '+(u.state==='kept'?'tracking kept as it is in the workbook':u.state==='missing'?'<b>this line has no tracking id</b>':'order is not in the workbook'))+'</div>':'')+
       (res.blanks&&res.byName?'<div class="note warn"><b>'+res.blanks+' page(s) have no text</b> — a label saved as a picture cannot be read, its order stays without a tracking id.</div>':'')+
-      (kept.length||bysku.length||canc.length||names.length||shared.length||byaddr.length||zips.length||res.duplicates?'<div class="note">'+[
+      (qtys.length||differs.length?'<div class="note warn">'+[
+        qtys.length?'<b>'+qtys.length+'</b> package(s): the “Qty Total” on the packing slip is not the quantity in the workbook — check them: '+more(qtys,15,n=>esc(n.name)+' · '+esc(n.order)+' · slip '+n.slip+' ≠ workbook '+n.sheet):'',
+        differs.length?'<b>'+differs.length+'</b> package(s): the tracking number on the slip is not the one in the workbook — the slip’s number is used, check them: '+more(differs,15,n=>esc(n.name)+' · '+esc(n.order)+' · <span class="mono">'+esc(n.tracking)+'</span> (workbook: <span class="mono">'+esc(n.was)+'</span>)'):''].filter(Boolean).join('<br>')+'</div>':'')+
+      (res.noPack?'<div class="note warn">The tab has no <b>Package ID</b> column, so orders that share a package cannot be tied to its slip: they keep the number from the workbook, and a number shortened by Excel is restored only when exactly one slip fits it.</div>':'')+
+      (kept.length||bysku.length||bynum.length||canc.length||names.length||shared.length||byaddr.length||zips.length||res.duplicates?'<div class="note">'+[
+        bynum.length?'<b>'+bynum.length+'</b> package(s) without a slip of their own got the only slip that fits the digits left in Excel: '+more(bynum,10,n=>esc(n.name)+' → <span class="mono">'+esc(n.tracking)+'</span>'):'',
         shared.length?'<b>'+shared.length+'</b> buyer(s) have several orders and one label — the orders share its tracking id: '+more(shared,10,n=>esc(n.name)+' ('+n.n+' orders) → <span class="mono">'+esc(n.tracking)+'</span>'):'',
         byaddr.length?'<b>'+byaddr.length+'</b> order(s) matched by ZIP code and street number because the name is written differently on the label — check them: '+more(byaddr,10,n=>esc(n.name)+' ≈ '+esc(n.labelName)+' → <span class="mono">'+esc(n.tracking)+'</span>'):'',
         zips.length?'<b>'+zips.length+'</b> order(s) matched by name although the ZIP code on the label is different — check them: '+more(zips,10,n=>esc(n.name)+' · '+esc(n.zip)+' ≠ '+esc(n.labelZip)):'',
-        kept.length?'<b>'+kept.length+'</b> tracking id(s) were already complete and kept as is: '+more(kept,10,n=>esc(n.name)+' <span class="mono">'+esc(n.tracking)+'</span>'):'',
+        kept.length?'<b>'+kept.length+'</b> tracking id(s) were already complete and kept as is'+(res.format==='tiktok'?' (no packing slip for these packages in the PDFs)':'')+': '+more(kept,10,n=>esc(n.name)+' <span class="mono">'+esc(n.tracking)+'</span>'):'',
         bysku.length?'<b>'+bysku.length+'</b> parcel(s) of split orders told apart by the slip items: '+more(bysku,10,n=>esc(n.name)+(n.sku?' · item '+esc(n.sku):'')+' → <span class="mono">'+esc(n.tracking)+'</span>'):'',
         canc.length?'<b>'+canc.length+'</b> canceled line(s) left out: '+more(canc,10,n=>esc(n.name)+' · '+esc(n.order)+' (row '+n.row+')'):'',
         names.length?'<b>'+names.length+'</b> recipient name(s) differ from the label (matched by order number anyway): '+more(names,10,n=>esc(n.name)+' ≠ '+esc(n.labelName)):'',
@@ -716,7 +784,7 @@ function renderLabels(){ const body=$('#body'); const ready=LB.xlsx&&LB.pdfs.len
   const fi=$('#lbFile'); $('#lbPick').onclick=()=>fi.click(); $('#lbClear').onclick=()=>{ if(LB.busy) return; LB={xlsx:null,pdfs:[],busy:false,prog:'',pct:0,res:null,err:'',target:'',secs:0}; renderLabels(); }; fi.onchange=()=>{ lbAdd(fi.files); };
   $$('#body [data-rm]').forEach(b=>b.onclick=()=>{ if(LB.busy) return; const f=files[+b.dataset.rm]; if(f===LB.xlsx) LB.xlsx=null; else LB.pdfs=LB.pdfs.filter(p=>p!==f); LB.res=null; LB.err=''; renderLabels(); });
   $('#lbGo').onclick=lbRun;
-  if(res){ $('#lbTarget').onchange=e=>{ LB.target=e.target.value; }; $('#lbSend').onclick=lbSend; $('#lbXlsx').onclick=lbExport;
+  if(res){ const ts=$('#lbTabSel'); if(ts) ts.onchange=()=>lbTab(ts.value); $('#lbTarget').onchange=e=>{ LB.target=e.target.value; }; $('#lbSend').onclick=lbSend; $('#lbXlsx').onclick=lbExport;
     $('#lbCopy').onclick=()=>copyText(lbRows().map(r=>r.join('\t')).join('\n'),'Copied '+res.lines.length+' line(s) (without the header)'); }
 }
 function download(content,name,type){ const bl=content instanceof Blob?content:new Blob(['﻿'+content],{type:type||'text/plain'}); const u=URL.createObjectURL(bl); const a=document.createElement('a'); a.href=u; a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(u),3000); }
