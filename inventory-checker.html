@@ -480,7 +480,7 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
   <!-- ============ INVENTORY CHECKER (admins) ============ -->
   <section id="view-chk" class="hide">
     <div class="rcrow" style="margin-bottom:10px"><h1>🔎 Inventory Checker</h1><div class="spacer"></div><span class="mini" id="ckInfo"></span><button class="btn sm" id="ckCsv">⬇ CSV</button><button class="btn sm primary" id="ckUpd" title="Read Daily SOH, the orders to pack and the inventory sheet again">↻ Update</button></div>
-    <div class="mini" style="margin-bottom:10px">Everything the system knows about a product in one line. <b>Available</b> = the smaller of (In system − damaged − to pack) and (Daily SOH − units inside games), minus what is held for DollDrop games. Click a line to see every place the product is and correct the numbers.</div>
+    <div class="mini" style="margin-bottom:10px">Everything the system knows about a product in one line. <b>Available</b> = the smaller of two numbers: <b>system</b> (In system − damaged − to pack − held for DollDrop) and <b>SOH</b> (Daily SOH − units inside games − held for DollDrop). To pack is taken off the system side only — Daily SOH already has those sales. Both numbers are shown under Available; point at it for the full calculation. Click a line to see every place the product is and correct the numbers.</div>
     <div class="rcrow" style="gap:8px;align-items:center;flex-wrap:wrap"><input id="ckQ" class="tinput" style="max-width:380px" placeholder="Search by name, or scan / type a barcode…" autocomplete="off"><span id="ckFilters" style="display:flex;gap:8px;flex-wrap:wrap"></span><button class="btn sm ghost" id="ckClear">✕ Clear</button></div>
     <div class="chipbar" id="ckChips" style="margin-top:10px"></div>
     <div class="tscroll"><table class="ttbl ctbl" id="ckTbl"></table></div>
@@ -562,7 +562,7 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
 const COUNT_SHEET_ID = '1DvKRxE1TwQ4TdOUPy7Va5dTOfpJ48fCDkKLqq9yKTAU';     // counting workbook — always this one
 const INVENTORY_SHEET_ID = '13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw'; // company inventory (images, barcodes)
 const DB_PATH = 'packstation/stockCount';
-const BUILD = '2026-12-11c · INVENTORY CHECKER: 🕘 History for any period — warehouse shelves and rooms in one list, by product';
+const BUILD='2026-12-14a · INVENTORY CHECKER: transfers to the Warehouse reach the count from here too · Available: To pack is taken off the system side only';
 const LS = { mirror:'cpsInv3.mirror', cat:'cpsInv3.cat', view:'cpsInv3.view', shelf:'cpsInv3.shelf' };
 const STATION_LOGO = 'https://i.postimg.cc/VkfXDqWf/images.jpg';
 const STATION_FILE = 'index.html';
@@ -731,7 +731,7 @@ function connectDB(){
   db.ref('.info/connected').on('value', s=>setDb(!!s.val(), s.val()?'live':'reconnecting…'));
   R.child('base').on('value', s=>{
     const b=s.val();
-    if(b && b.items){ BASE=normBase(b); buildIdx(); mirrorSoon(); renderAll(); }
+    if(b && b.items){ BASE=normBase(b); buildIdx(); mirrorSoon(); renderAll(); try{ ckTransfersIn(); }catch(e){} }
     else if(!BASE || !BASE.items){ BASE_EMPTY=true; if(WHO) firstLoad(); }
     else if(BASE && BASE.items && !b){ publishBase(); }        // DB wiped — put our copy back
   });
@@ -2471,7 +2471,30 @@ function ckWatch(){ if(CK_ON||!db) return; CK_ON=true;
   db.ref(CPH_ROOT+'/balances').on('value',s=>{ CK_BAL=s.val()||{}; ckSoon(); },e=>toast('CPH Inventory balances could not be read: '+(e.code||e.message),'err',7000));
   db.ref(CPH_ROOT+'/subs').on('value',s=>{ CK_SUBS=s.val()||{}; ckSoon(); },e=>console.warn('subs',e));
   try{ if(window.CPReserve) CPReserve.init({db,root:'packstation',me:WHO,onChange:ckSoon}); }catch(e){}
+  db.ref('packstation/transfers').on('value',s=>{ CK_TR=s.val()||{}; ckTransfersIn(); ckSoon(); },e=>console.warn('transfers',e));
   ckLoadLs(); setInterval(()=>{ if(!document.hidden&&(VIEW==='chk'||VIEW==='disc')) ckLoadLs(); },4*60*1000); }
+/* ---- TRANSFERS INTO THE WAREHOUSE (the same rule as CALIPOKE STATION) ----
+   A Ready transfer delivered to the Warehouse is added to the count on FL-006 by the first page that sees it
+   (claimed in transfers/<id>/whIn, so it is applied once). Until now only the Station did it, so a transfer made while
+   nobody had the Station open lowered the room and did not raise the warehouse. The Checker applies them too. */
+let CK_TR={}, _ckTrBusy=false, _ckTrAgain=false; const CK_DESK='FL-006', CK_WH_SINCE=Date.parse('2026-11-17T00:00:00-08:00');
+function ckKeyFor(name,va){ const tries=[clean(name)]; if(va&&norm(va)!=='default'){ tries.push(clean(name+va)); tries.push(clean(name+' '+va)); }
+  for(const t of tries){ if(!t) continue; if(itemOf(t)) return t; if(IDX.nameKey&&IDX.nameKey[t]) return IDX.nameKey[t]; } return clean(name); }
+function ckTrLines(t){ const lines=[]; (Array.isArray(t.items)?t.items:Object.values(t.items||{})).forEach(ln=>{ if(!ln||norm(ln.from)==='warehouse') return;
+    const qty=+(ln.qtyPrepared!=null?ln.qtyPrepared:(ln.qtyApproved!=null?ln.qtyApproved:ln.qty))||0; if(qty<=0) return; const k=ckKeyFor(ln.name,ln.variation||''); if(!k) return; lines.push({k,n:nameOf(k,{n:ln.name}),qty,va:ln.variation||''}); }); return lines; }
+const ckTrWaiting=()=>Object.keys(CK_TR).filter(id=>{ const t=CK_TR[id]; return t&&!t.whIn&&String(t.status||'').toLowerCase()==='ready'&&norm(t.to)==='warehouse'&&(+t.preparedAt||+t.updatedAt||0)>=CK_WH_SINCE; });
+async function ckTransfersIn(){ if(!db||!R||!BASE||!BASE.items||!WHO) return; if(_ckTrBusy){ _ckTrAgain=true; return; } _ckTrBusy=true;
+  try{ for(const id of ckTrWaiting()){ const t=CK_TR[id], lines=ckTrLines(t), by=WHO, at=Date.now(), tag='Transfer '+id+(t.direct?' (direct)':''), fr=!!(FREEZE&&FREEZE.on);
+      const claim=await db.ref('packstation/transfers/'+id+'/whIn').transaction(c=>c?undefined:{at,by,loc:CK_DESK,lines:lines.length,via:'checker'}); if(!claim.committed) continue; t.whIn={at,by};
+      if(!lines.length) continue;
+      if(fr) await R.child('pending').push({type:'put',at,by,tag,lines:lines.map(l=>({k:l.k,n:l.n,L:CK_DESK,qty:l.qty}))});
+      else for(const l of lines){ await R.child('counts/'+CK_DESK+'/'+l.k).transaction(cur=>{ cur=cur||{}; const o=Object.assign({},cur,{n:cur.n||l.n,by,at}); o.b=(o.b||0)+l.qty; if(!o.a0) o.a0=at; return o; });
+        const rec={type:'add',k:l.k,n:l.n,loc:CK_DESK,qty:l.qty,d:{[CK_DESK]:{b:l.qty}},reason:'Transfer to Warehouse',note:tag+(l.va&&norm(l.va)!=='default'?' · '+l.va:''),mode:'checker',by,at}; await R.child('log').push(rec); }
+      toast('Transfer '+id+' → '+CK_DESK+' · '+lines.reduce((a,l)=>a+l.qty,0)+' unit(s) added to the warehouse'+(fr?' queue (count in progress — applied at Sync)':' count'),'ok',6000); }
+  }catch(e){ console.warn('transfers into the warehouse',e); toast('A transfer to the Warehouse could not be added to the count: '+(e.code||e.message||e),'err',7000); }
+  _ckTrBusy=false; if(_ckTrAgain){ _ckTrAgain=false; ckTransfersIn(); } }
+/* goods that wait in the count queue (a count is in progress): put-aways and transfers not yet on a shelf */
+function ckQueued(){ const m={}; (PENDING||[]).forEach(p=>{ if(!p||p.type!=='put') return; (p.lines||[]).forEach(l=>{ if(!l||!l.k||isStore(l.L)) return; const ck=clean(nameOf(l.k,l)); m[ck]=(m[ck]||0)+(+l.qty||0); }); }); return m; }
 /* Live Stream Pick & Pack: units of the orders that are not packed yet (shifts of the last 72 h) */
 async function ckLoadLs(){ try{ const base='packstation/livestream'; const idx=(await db.ref(base+'/shiftIndex').once('value')).val()||{}; const since=Date.now()-72*3600e3; const ids=Object.keys(idx).filter(id=>idx[id]&&(idx[id].createdAt||0)>=since);
     const snaps=await Promise.all(ids.map(id=>db.ref(base+'/shifts/'+id+'/orders').once('value').catch(()=>null))); const p={};
@@ -2487,12 +2510,17 @@ function ckRoomsMap(){ const m={}; const get=ck=>m[ck]||(m[ck]={total:0,locs:{},
 function ckMeta(ck){ return (IDX.meta&&IDX.meta[ck])||{type:'',brand:'',series:'',image:'',name:''}; }
 function ckRows(){ const RM=ckRoomsMap(); const P=(window.CPReserve&&CPReserve.pack)||{p:{}}; const by={};
   (BASE.rows||[]).forEach(k=>{ if(!k||k[0]==='#') return; const it=itemOf(k); if(!it) return; const ck=clean(it.n); if(!by[ck]) by[ck]={ck,k,n:it.n}; });
+  /* counted lines whose key is not in the counting workbook (a product added after the workbook was loaded) — they are warehouse stock too */
+  for(const L in COUNTS){ if(isStore(L)) continue; for(const k in COUNTS[L]){ if(itemOf(k)) continue; const cell=COUNTS[L][k]; if(!cell||!units(k,cell)) continue; const ck=clean(cell.n||k)||clean(k); const e=by[ck]||(by[ck]={ck,k:null,n:ckMeta(ck).name||cell.n||k}); (e.xk=e.xk||[]); if(!e.xk.includes(k)&&e.k!==k) e.xk.push(k); } }
   for(const ck in RM) if(!by[ck]) by[ck]={ck,k:null,n:ckMeta(ck).name||RM[ck].name};
+  const Q=ckQueued();
   if(DSOH&&DSOH.items) for(const dn in DSOH.items){ const d=DSOH.items[dn]; if(!(d.wh||d.ls)) continue; const ck=clean(d.n); if(!by[ck]) by[ck]={ck,k:null,n:d.n}; }
-  return Object.values(by).map(r=>{ const a=r.k?agg(r.k):{wh:0,d:0,c:0,locs:[]}; const rm=RM[r.ck]||{total:0,locs:{},games:0,gameList:[]}; const M=ckMeta(r.ck);
+  return Object.values(by).map(r=>{ const a=r.k?agg(r.k):{wh:0,d:0,c:0,locs:[]}; r.xLocs=[]; (r.xk||[]).forEach(k=>{ const x=agg(k); a.wh+=x.wh; a.d+=x.d; a.c+=x.c; x.locs.forEach(l=>r.xLocs.push({L:l.L,u:l.u})); }); r.queued=Q[r.ck]||0; const rm=RM[r.ck]||{total:0,locs:{},games:0,gameList:[]}; const M=ckMeta(r.ck);
     const d=DSOH&&DSOH.items?(DSOH.items[norm(r.n)]||DSOH.items[dsohByClean(r.ck)]):null; const hold=(window.CPReserve?CPReserve.of(r.n,''):{games:0,list:[]});
-    const o=Object.assign(r,{wh:a.wh,dmg:a.d,conf:a.c,nShelf:a.locs.length,rooms:rm.total,rm,sys:a.wh+rm.total,soh:d?d.tot:null,sohWh:d?d.wh:null,sohLs:d?d.ls:null,pp:P.p[r.ck]||0,lsp:CK_LS.p[r.ck]||0,dd:hold.games,ddList:hold.list,gm:rm.games,type:M.type,brand:M.brand,series:M.series,img:r.k?imgOf(r.k):(M.image||IMG_PH)});
-    const sysFree=o.sys-o.dmg-o.pp, sohFree=o.soh==null?null:o.soh-o.gm; o.lim=(sohFree!=null&&sohFree<sysFree)?'soh':'sys'; o.avail=(sohFree==null?sysFree:Math.min(sysFree,sohFree))-o.dd;
+    const o=Object.assign(r,{wh:a.wh,dmg:a.d,conf:a.c,nShelf:a.locs.length+r.xLocs.length,rooms:rm.total,rm,sys:a.wh+rm.total,soh:d?d.tot:null,sohWh:d?d.wh:null,sohLs:d?d.ls:null,pp:P.p[r.ck]||0,lsp:CK_LS.p[r.ck]||0,dd:hold.games,ddList:hold.list,gm:rm.games,type:M.type,brand:M.brand,series:M.series,img:r.k?imgOf(r.k):(M.image||IMG_PH)});
+    /* To pack is taken off the system side only: Daily SOH already has the sale. Damaged likewise — Daily SOH does not carry it.
+       Games: units inside open games are not in "In system" but are in Daily SOH → taken off SOH; DollDrop holds are in both → taken off both. */
+    const sysFree=o.sys-o.dmg-o.pp-o.dd, sohFree=o.soh==null?null:o.soh-o.gm-o.dd; o.sysFree=sysFree; o.sohFree=sohFree; o.lim=(sohFree!=null&&sohFree<sysFree)?'soh':'sys'; o.avail=sohFree==null?sysFree:Math.min(sysFree,sohFree);
     o.whSys=o.wh-o.dmg-o.pp; o.lsSys=o.rooms+o.gm; o.dWh=o.sohWh==null?(o.whSys?o.whSys:0):o.whSys-o.sohWh; o.dLs=o.sohLs==null?(o.lsSys?o.lsSys:0):o.lsSys-o.sohLs; o.dAll=o.dWh+o.dLs; return o; }); }
 function ckMatch(r,q){ if(CKF.type&&norm(r.type)!==norm(CKF.type)) return false; if(CKF.brand&&norm(r.brand)!==norm(CKF.brand)) return false; if(CKF.series&&norm(r.series)!==norm(CKF.series)) return false;
   q=String(q||'').trim(); if(!q) return true; const c=clean(q); if(c&&IDX.bc[c]) return r.k===IDX.bc[c]; return norm(q).split(' ').every(w=>norm(r.n).includes(w)); }
@@ -2510,13 +2538,13 @@ function renderChecker(){ if(ckEditing()) return; ckWatch(); if(!DSOH&&!DSOH_ERR
   $('#ckChips').innerHTML=[['all','All'],['dmg','Damaged only'],['conf','Confirmed only'],['short','Available below 0']].map(([k,l])=>'<button class="chip'+(CKF.only===k?' on':'')+'" data-o="'+k+'">'+l+'<span class="cnt">'+(cnt[k]||0)+'</span></button>').join(''); $$('#ckChips [data-o]').forEach(b=>b.onclick=()=>{ CKF.only=b.dataset.o; CKF.lim=300; renderChecker(); });
   let h='<thead><tr><th style="text-align:left">Product</th><th title="Warehouse shelves (the count) + the rooms of CPH INVENTORY. Units inside games are in “Reserved for games”.">In system</th><th title="Total EOD SOH of the last filled day of Daily SOH">Daily SOH'+(day?'<div class="mini" style="font-weight:400">'+esc(day)+'</div>':'')+'</th><th title="Units of orders that are not packed yet: Pick &amp; Pack · Live Stream Pick &amp; Pack">To pack</th><th title="Held for DollDrop games · inside the open games of CPH INVENTORY. Click a number for the list.">Reserved for games</th><th title="Damaged units on the warehouse shelves">Damaged</th><th title="Confirmed units by variation (not Case, not X pc / X pack). Click a number to see the variations.">Confirmed</th><th title="min(In system − damaged − to pack in Pick &amp; Pack ; Daily SOH − units inside games) − held for DollDrop games">Available</th></tr></thead><tbody>';
   if(!list.length) h+='<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:30px">Nothing here.</td></tr>';
-  list.slice(0,CKF.lim).forEach(r=>{ const tip='In system '+r.sys+' − damaged '+r.dmg+' − to pack (Pick & Pack) '+r.pp+' = '+(r.sys-r.dmg-r.pp)+(r.soh==null?' · not in Daily SOH':' · Daily SOH '+r.soh+(r.gm?' − in games '+r.gm+' = '+(r.soh-r.gm):''))+' → the smaller one'+(r.dd?' − held for DollDrop '+r.dd:'')+' = '+r.avail;
-    h+='<tr data-ck="'+esc(r.ck)+'">'+ckName(r)+ckNum('<b>'+fmt(r.sys)+'</b><div class="mini">WH '+fmt(r.wh)+' · rooms '+fmt(r.rooms)+'</div>','',Object.keys(r.rm.locs).map(l=>ckRoomName(l)+' '+r.rm.locs[l].q).join(' · '))+
+  list.slice(0,CKF.lim).forEach(r=>{ const tip='SYSTEM: in system '+r.sys+' − damaged '+r.dmg+' − to pack (Pick & Pack) '+r.pp+(r.dd?' − held for DollDrop '+r.dd:'')+' = '+r.sysFree+(r.soh==null?'  ·  not in Daily SOH':'  ·  DAILY SOH: '+r.soh+(r.gm?' − in games '+r.gm:'')+(r.dd?' − held for DollDrop '+r.dd:'')+' = '+r.sohFree+' (sales not packed yet are already taken off there, so To pack is not subtracted again)')+'  →  the smaller one = '+r.avail;
+    h+='<tr data-ck="'+esc(r.ck)+'">'+ckName(r)+ckNum('<b>'+fmt(r.sys)+'</b><div class="mini">WH '+fmt(r.wh)+' · rooms '+fmt(r.rooms)+'</div>'+(r.queued?'<div class="mini" style="color:var(--warn)" title="A count is in progress: these units wait in the queue and are added to the shelves at Inventory → Sync">+'+fmt(r.queued)+' queued</div>':''),'',Object.keys(r.rm.locs).map(l=>ckRoomName(l)+' '+r.rm.locs[l].q).join(' · '))+
       ckNum(r.soh==null?'<span style="color:var(--muted)">—</span>':'<b>'+fmt(r.soh)+'</b><div class="mini">WH '+fmt(r.sohWh)+' · LS '+fmt(r.sohLs)+'</div>',(r.soh!=null&&r.soh!==r.sys+r.gm)?'cexp':'')+
       ckNum((r.pp||r.lsp)?'<b>'+fmt(r.pp+r.lsp)+'</b><div class="mini">P&amp;P '+fmt(r.pp)+' · LS '+fmt(r.lsp)+'</div>':ckZ(0),r.pp||r.lsp?'cpend':'')+
       ckNum((r.dd||r.gm)?'<b class="cklink" data-res="'+esc(r.ck)+'">'+fmt(r.dd+r.gm)+'</b><div class="mini">DollDrop '+fmt(r.dd)+' · games '+fmt(r.gm)+'</div>':ckZ(0))+
       ckNum(r.dmg?'<b style="color:var(--err)">'+fmt(r.dmg)+'</b>':ckZ(0))+ckNum(r.conf?'<b class="cklink" data-conf="'+esc(r.ck)+'" style="color:var(--info)">'+fmt(r.conf)+'</b>':ckZ(0))+
-      ckNum('<b style="font-size:15px;color:'+(r.avail<0?'var(--err)':r.avail===0?'var(--muted)':'var(--ok)')+'">'+fmt(r.avail)+'</b>'+(r.lim==='soh'?'<div class="mini">by Daily SOH</div>':''),'',tip)+'</tr>'; });
+      ckNum('<b style="font-size:15px;color:'+(r.avail<0?'var(--err)':r.avail===0?'var(--muted)':'var(--ok)')+'">'+fmt(r.avail)+'</b>'+'<div class="mini">system '+fmt(r.sysFree)+(r.sohFree==null?'':' · SOH '+fmt(r.sohFree))+'</div>','',tip)+'</tr>'; });
   if(list.length>CKF.lim) h+='<tr class="ckmore"><td colspan="8" style="text-align:center;padding:14px"><button class="btn sm" id="ckMore">Show '+Math.min(300,list.length-CKF.lim)+' more · '+fmt(list.length-CKF.lim)+' hidden</button></td></tr>';
   $('#ckTbl').innerHTML=h+'</tbody>'; const mb=$('#ckMore'); if(mb) mb.onclick=e=>{ e.stopPropagation(); CKF.lim+=300; renderChecker(); };
   ckWireTable('#ckTbl',list,8,renderChecker); window._ckList=list; }
@@ -2538,6 +2566,8 @@ function ckShowRes(r){ if(!r) return; $('#modalHost').innerHTML='<div class="mod
 function ckMount(tr,r,cols,rer){ if(!r) return; const old=tr.nextElementSibling; if(old&&old.classList.contains('brkrow')) old.remove();
   if(r.k){ OPEN_EDIT=r.k; mountEditor(tr,r.k,cols,rer); } else { const row=document.createElement('tr'); row.className='brkrow'; row.innerHTML='<td colspan="'+cols+'"><div class="mini" style="padding:6px 0">This product is not in the counting workbook, so it has no warehouse shelves here.</div></td>'; tr.after(row); }
   const td=tr.nextElementSibling.firstElementChild; const head=document.createElement('div'); head.className='mini'; head.style.cssText='font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin:2px 0 4px'; head.innerHTML='🏭 Warehouse shelves <button class="btn sm ghost" data-hk style="float:right;text-transform:none;letter-spacing:0">🕘 History of this product</button>'; td.insertBefore(head,td.firstChild); head.querySelector('[data-hk]').onclick=e=>{ e.stopPropagation(); hkOpen(r); };
+  if(r.xLocs&&r.xLocs.length) td.insertAdjacentHTML('beforeend','<div class="mini" style="margin:6px 0;color:var(--warn)">📦 Counted on shelves under a name that is not in the counting workbook: <b>'+r.xLocs.map(l=>esc(l.L)+' · '+fmt(l.u)).join(' &nbsp; ')+'</b>. Included in WH above. To edit these shelves, load the current inventory tab in Inventory (so the product gets its line) or move them in Warehouse Plan.</div>');
+  if(r.queued) td.insertAdjacentHTML('beforeend','<div class="mini" style="margin:6px 0;color:var(--warn)">⏳ '+fmt(r.queued)+' unit(s) wait in the count queue (a count is in progress) — they reach the shelves at Inventory → Sync.</div>');
   td.insertAdjacentHTML('beforeend',ckRoomsHTML(r)); ckWireRooms(td,r,rer); }
 function ckDefaultKey(r){ const c=(CAT.items||[]).filter(p=>clean(p.name)===r.ck); const p=c.find(x=>norm(x.variation)==='default')||c[0]; return norm(p?p.name:r.n)+'||'+norm(p?(p.variation||'Default'):'Default'); }
 function ckRoomsHTML(r){ let h='<div class="ckrooms ied"><div class="mini" style="font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-top:6px">🗄 Rooms · CPH Inventory</div><div class="ckgrid">';
