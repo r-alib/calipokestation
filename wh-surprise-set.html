@@ -31,6 +31,7 @@ td.num{font-family:var(--mono)}
 tr.bad td{background:#2a1116} tr.bad td:first-child{box-shadow:inset 3px 0 0 var(--err)} tr.sub td{background:#0f141e} tr.sub td:first-child{padding-left:34px} tr.done td{opacity:.5}
 .tscroll{overflow:auto;border:1px solid var(--border);border-radius:12px}
 .badge{display:inline-block;font-size:11px;font-weight:700;padding:3px 8px;border-radius:7px;background:var(--raised);color:var(--muted);white-space:nowrap} .badge.ok{background:#13301f;color:var(--ok)} .badge.err{background:#2a1116;color:var(--err)} .badge.warn{background:#2b2410;color:var(--warn)} .badge.info{background:#15233a;color:var(--info)} .badge.sub{background:#221a3a;color:var(--sub)} .badge.var{background:#2b2410;color:var(--warn)}
+.badge.setb{color:#0d1220;font-weight:800} .badge.setb.s0{background:#7dd3fc} .badge.setb.s1{background:#fbbf24} .badge.setb.s2{background:#c4b5fd} .badge.setb.s3{background:#86efac} .badge.setb.s4{background:#fda4af} .badge.setb.s5{background:#fdba74} .badge.setb.cur{box-shadow:0 0 0 2px var(--ink,#fff)}
 .pvy{color:var(--ok,#3ecf8e);font-weight:800;font-size:17px} .pvn{color:var(--faint,#5c6679)}
 th.srt{cursor:pointer;user-select:none} th.srt:hover{color:var(--ink)} th.srt .ar{color:var(--accent)}
 .mono{font-family:var(--mono);font-size:12px} .mini{font-size:12px;color:var(--muted)} .low{color:var(--err);font-weight:700}
@@ -84,7 +85,7 @@ th.srt{cursor:pointer;user-select:none} th.srt:hover{color:var(--ink)} th.srt .a
   <div class="spacer"></div>
   <span class="badge" id="srcPill">loading…</span>
   <button class="btn sm" id="reloadSrc" title="Re-read the inventory sheet and the warehouse count">⟳ Inventory</button>
-  <span class="mini">v2026-12-10a</span>
+  <span class="mini">v2026-12-14a</span>
   <div id="hdrUser"></div>
 </header>
 <main id="app" class="hide">
@@ -120,6 +121,10 @@ const DEFAULT_ROLES=['admin','wh_backend','streamer','ls_backend'];
 const DEFAULT_PICK_ALL=['fuggler collectible figure','fuggler mini backpack','fuggler mini backpack series 2','fuggler mini taba envelope','fuggler taba heads','fuggler taba heads 2'];
 /* products that can be in a stream as a CONFIRMED variation (an opened blind box whose character is known).
    The list is edited in 🧺 Picker rules; these are only the starting values. */
+/* WHAT GOES ON THE DISPLAY (new picker checklist): big products — pack class M, L, XL in column L of the inventory sheet —
+   plus whole series / brands and single products switched on in 🧺 Picker rules → Display. Everything else stays in the bin. */
+const DISP_SIZES=['XS','S','M','L','XL'];
+const DEFAULT_DISPLAY={sizes:['M','L','XL'],series:['Pinkies Keyring','Baby Fugg'],brands:[],names:[],hide:[]};
 const DEFAULT_VAR_PRODUCTS=['fuggler alley cats keychain','fuggler baddies keyring blindbox','fuggler care bears keychain','fuggler fuggalicious','fuggler nuggets keychain'];
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -146,21 +151,22 @@ let DRAFT=null;                    // the file being reviewed before it becomes 
 /* ---------------- sources (read only) ---------------- */
 function csvParse(text){ const rows=[]; let row=[], cur='', q=false; for(let i=0;i<text.length;i++){ const c=text[i]; if(q){ if(c==='"'){ if(text[i+1]==='"'){ cur+='"'; i++; } else q=false; } else cur+=c; } else if(c==='"') q=true; else if(c===','){ row.push(cur); cur=''; } else if(c==='\n'){ row.push(cur); rows.push(row); row=[]; cur=''; } else if(c!=='\r') cur+=c; } if(cur!==''||row.length){ row.push(cur); rows.push(row); } return rows; }
 async function loadInventory(force){
-  if(!force){ try{ const c=JSON.parse(localStorage.getItem('cps.whss.inv')||'null'); if(c&&Date.now()-c.at<3*3600e3){ setInv(c.rows,c.at); return; } }catch(e){} }
+  if(!force){ try{ const c=JSON.parse(localStorage.getItem('cps.whss.inv2')||'null'); if(c&&Date.now()-c.at<3*3600e3){ setInv(c.rows,c.at); return; } }catch(e){} }
   const r=await fetch('https://docs.google.com/spreadsheets/d/'+INVENTORY_SHEET_ID+'/gviz/tq?tqx=out:csv&headers=1&sheet=Inventory&_='+Date.now(),{credentials:'omit',cache:'no-store'});
   if(!r.ok) throw new Error('HTTP '+r.status);
   const raw=csvParse(await r.text()); const h=(raw[0]||[]).map(norm); const ci=(names,fb)=>{ for(const n of names){ const i=h.indexOf(n); if(i>=0) return i; } return fb; };
   if(h.indexOf('item name')<0) throw new Error('the Inventory tab was not found');
-  const cN=ci(['item name'],0), cV=ci(['variation'],1), cL=ci(['location'],2), cB=ci(['barcode','upc'],4), cI=ci(['image'],5);
-  const rows=[]; for(let i=1;i<raw.length;i++){ const x=raw[i]; const n=String(x[cN]||'').trim(); if(!n) continue; rows.push([n,String(x[cV]||'').trim(),String(x[cB]||'').trim(),String(x[cI]||'').trim(),String(x[cL]||'').trim()]); }
-  setInv(rows,Date.now()); try{ localStorage.setItem('cps.whss.inv',JSON.stringify({at:Date.now(),rows})); }catch(e){}
+  const cN=ci(['item name'],0), cV=ci(['variation'],1), cL=ci(['location'],2), cB=ci(['barcode','upc'],4), cI=ci(['image'],5), cT=ci(['type'],-1), cBr=ci(['brand'],-1), cS=ci(['series'],-1), cP=ci(['pack class','packclass','pack size','size'],-1); const cell=(x,i)=>i>=0?String(x[i]||'').trim():'';
+  const rows=[]; for(let i=1;i<raw.length;i++){ const x=raw[i]; const n=String(x[cN]||'').trim(); if(!n) continue; rows.push([n,String(x[cV]||'').trim(),String(x[cB]||'').trim(),String(x[cI]||'').trim(),String(x[cL]||'').trim(),cell(x,cT),cell(x,cBr),cell(x,cS),cell(x,cP).toUpperCase()]); }
+  setInv(rows,Date.now()); try{ localStorage.setItem('cps.whss.inv2',JSON.stringify({at:Date.now(),rows})); }catch(e){}
 }
 const bcNorm=c=>String(c||'').trim().replace(/\s+/g,'');
 function setInv(rows,at){
   const items={}, bc={};
   const bcv={};                                                   // barcode → product → the variations that carry it
-  rows.forEach(([n,v,b,img,loc])=>{ const k=norm(n); const it=items[k]||(items[k]={name:n,image:'',loc:'',bcs:[],vars:[]});
+  rows.forEach(([n,v,b,img,loc,type,brand,series,size])=>{ const k=norm(n); const it=items[k]||(items[k]={name:n,image:'',loc:'',bcs:[],vars:[],type:'',brand:'',series:'',size:''});
     const isDef=!v||norm(v)==='default';
+    if((!it.type||isDef)&&type) it.type=type; if((!it.brand||isDef)&&brand) it.brand=brand; if((!it.series||isDef)&&series) it.series=series; if((!it.size||isDef)&&size&&DISP_SIZES.indexOf(size)>=0) it.size=size;
     if((!it.image||isDef)&&img) it.image=img; if((!it.loc||isDef)&&loc) it.loc=loc;
     if(v && !it.vars.some(x=>norm(x.v)===norm(v))) it.vars.push({v:v,image:img||'',loc:loc||'',bcs:[]});
     { const cc=bcNorm(b), vx=v?it.vars.find(x=>norm(x.v)===norm(v)):null; if(cc&&vx&&vx.bcs.indexOf(cc)<0) vx.bcs.push(cc); }
@@ -288,6 +294,17 @@ function guessTag(name){
   const n=norm(name); const m=n.match(/((?:\S+\s+)?\d+\s*(?:pack|pc|pcs))$/)||n.match(/((?:\S+\s+){1,3}set of \d+)$/)||n.match(/((?:\S+\s+){1,2}set)$/);
   return (m?m[1]:n).replace(/^fuggler\s+/,'');
 }
+function dispCfg(){ const d=SETTINGS&&SETTINGS.display; if(!d||!d.set) return DEFAULT_DISPLAY; return {sizes:arr(d.sizes),series:arr(d.series),brands:arr(d.brands),names:arr(d.names),hide:arr(d.hide)}; }
+function saveDisp(c){ const o={set:true,sizes:c.sizes,series:c.series,brands:c.brands,names:c.names,hide:c.hide,by:ME,at:Date.now()}; SETTINGS.display=o; return R.child('settings/display').set(o).then(()=>toast('Saved','ok')).catch(e=>toast('Not saved: '+(e.message||e),'err',5000)); }
+/* {on, why} — display or bin, and the rule that decided it */
+function dispOf(name){ const c=dispCfg(), it=invOf(name), has=(l,v)=>!!v&&l.some(x=>norm(x)===norm(v));
+  if(has(c.hide,name)) return {on:false,why:'switched off in Picker rules',size:it?it.size:''};
+  if(has(c.names,name)) return {on:true,why:'switched on in Picker rules',size:it?it.size:''};
+  if(!it) return {on:false,why:'not in the inventory sheet',size:'',unknown:true};
+  if(it.size&&c.sizes.indexOf(it.size)>=0) return {on:true,why:'size '+it.size,size:it.size};
+  if(has(c.series,it.series)) return {on:true,why:'series '+it.series,size:it.size};
+  if(has(c.brands,it.brand)) return {on:true,why:'brand '+it.brand,size:it.size};
+  return {on:false,why:it.size?'size '+it.size:'no pack class in the inventory sheet',size:it.size,unknown:!it.size}; }
 function pickAllList(){ if(SETTINGS&&SETTINGS.pickAllEmpty) return []; const l=arr(SETTINGS&&SETTINGS.pickAll).filter(Boolean); return l.length?l:DEFAULT_PICK_ALL; }
 function savePickAll(l){ SETTINGS.pickAll=l; SETTINGS.pickAllEmpty=!l.length; return R.child('settings').update({pickAll:l.length?l:null, pickAllEmpty:l.length?null:true}).then(()=>toast('Saved','ok')); }
 const isPickAll=name=>pickAllList().some(n=>norm(n)===norm(name));
@@ -427,9 +444,13 @@ function renderSets(){
 }
 
 /* ---------------- picker rules ---------------- */
+let RULE_TAB='qty';
 function renderRules(){
+  const tabs='<div class="row" style="margin-top:16px"><h1>🧺 Picker rules</h1><div class="spacer"></div><div class="seg"><button data-rt="qty" class="'+(RULE_TAB==='qty'?'on':'')+'">Quantity &amp; variations</button><button data-rt="disp" class="'+(RULE_TAB==='disp'?'on':'')+'">🖼 Display</button></div></div>';
+  const wireTabs=()=>$$('[data-rt]').forEach(b=>b.onclick=()=>{ RULE_TAB=b.dataset.rt; render(); });
+  if(RULE_TAB==='disp'){ renderDispRules(tabs); wireTabs(); return; }
   const list=pickAllList();
-  let h='<div class="row" style="margin-top:16px"><h1>🧺 Picker rules</h1></div>'+
+  let h=tabs+'<p class="mini" style="margin-top:6px"><b>Bring the full quantity</b> is used by the <b>Old picker list</b> and by the live round. The new picker checklist always asks for one of each product — what goes on the display is set on the <b>🖼 Display</b> tab.</p>'+
     '<p class="mini">The picker brings <b>one sample</b> of every product for the display. The exceptions are the products below and everything tagged <span class="badge info">Random</span> — those are brought in <b>full quantity</b>.</p>'+
     '<div class="card"><div class="row"><h2>Bring the full quantity</h2><div class="spacer"></div><button class="btn primary" id="ruAdd">＋ Add a product</button><button class="btn primary" id="ruAddSet">＋ Add a set</button></div>'+
     (list.length?'<table style="margin-top:10px"><tbody>'+list.map((n,i)=>'<tr><td style="width:44px">'+imgOf(n)+'</td><td>'+esc(n)+(SETS[setKey(n)]?' <span class="badge sub">set</span><div class="mini">'+esc(arr(SETS[setKey(n)].items).map(x=>x.name+(+x.qty>1?' ×'+x.qty:'')).join(' · '))+'</div>':(invOf(n)?'':' <span class="badge warn">not in inventory</span>'))+'</td><td class="num"><button class="btn sm danger" data-rm="'+i+'">Remove</button></td></tr>').join('')+'</tbody></table>':'<div class="mini" style="margin-top:10px">Empty — one sample of everything except Random.</div>')+
@@ -439,7 +460,7 @@ function renderRules(){
     '<p class="mini" style="margin:8px 0 0">For these products the file check offers a <b>Variations</b> button: part of the quantity (or all of it) can be set as a specific confirmed variation instead of the regular blind one. The variations come from the inventory sheet.</p>'+
     (vl.length?'<table style="margin-top:10px"><tbody>'+vl.map((n,i)=>{ const cv=confirmedVars(n); return '<tr><td style="width:44px">'+imgOf(n)+'</td><td>'+esc(n)+(invOf(n)?'':' <span class="badge warn">not in inventory</span>')+'<div class="mini">'+(cv.length?cv.length+' confirmed variation(s): '+esc(cv.slice(0,8).join(' · '))+(cv.length>8?' …':''):'no confirmed variations in the inventory sheet yet')+'</div></td><td class="num"><button class="btn sm danger" data-vrm="'+i+'">Remove</button></td></tr>'; }).join('')+'</tbody></table>':'<div class="mini" style="margin-top:10px">Empty — no product offers variations.</div>')+
     '</div><p class="mini"><b>Bring the full quantity</b> applies at once to every prepared stream whose round is not finished — its picker checklist and live round follow the list above; a finished round keeps the rules it was run with. <b>Variations</b> are chosen while a file is checked, so that list applies to the streams created after a change.</p>';
-  $('#body').innerHTML=h;
+  $('#body').innerHTML=h; wireTabs();
   $('#rvAdd').onclick=()=>pickProduct('Offer the confirmed variations of…',n=>{ const l=varList().slice(); if(!l.some(x=>norm(x)===norm(n))){ l.push(n); l.sort(); } saveVarList(l); render(); });
   $$('[data-vrm]').forEach(b=>b.onclick=()=>{ const l=varList().slice(); l.splice(+b.dataset.vrm,1); saveVarList(l); render(); });
   $('#ruAdd').onclick=()=>pickProduct('Bring the full quantity of…',n=>{ const l=pickAllList().slice(); if(!l.some(x=>norm(x)===norm(n))){ l.push(n); l.sort(); } savePickAll(l); render(); });
@@ -451,6 +472,38 @@ function renderRules(){
       '<div class="row" style="margin-top:14px"><div class="spacer"></div><button class="btn ghost" id="rsX">Cancel</button></div>');
     m.querySelector('#rsX').onclick=closeModal;
     m.querySelectorAll('.plist button[data-i]').forEach(b=>b.onclick=()=>{ const n=sets[+b.dataset.i].name; closeModal(); const l=pickAllList().slice(); if(!l.some(x=>norm(x)===norm(n))){ l.push(n); l.sort(); } savePickAll(l); render(); }); };
+}
+
+/* ---- Picker rules → Display: which products the picker puts on the display ---- */
+function renderDispRules(tabs){ const c=dispCfg(), isDef=!(SETTINGS&&SETTINGS.display&&SETTINGS.display.set); const items=Object.keys(INV.items).map(k=>INV.items[k]);
+  const cntSize={}, serAll={}, brAll={}; items.forEach(it=>{ cntSize[it.size||'']=(cntSize[it.size||'']||0)+1; if(it.series) serAll[it.series]=(serAll[it.series]||0)+1; if(it.brand) brAll[it.brand]=(brAll[it.brand]||0)+1; });
+  const on=items.filter(it=>dispOf(it.name).on).length;
+  const chips=(list,attr,cnt)=>list.length?list.map((v,i)=>'<span class="badge sub" style="font-size:13px;padding:6px 10px;margin:0 6px 6px 0">'+esc(v)+(cnt?' <span class="mini">· '+fmt(Object.keys(cnt).reduce((a,k)=>a+(norm(k)===norm(v)?cnt[k]:0),0))+'</span>':'')+' <a href="#" data-'+attr+'="'+i+'" style="color:var(--err);text-decoration:none;margin-left:4px" title="Remove">✕</a></span>').join(''):'<span class="mini">none</span>';
+  const prods=(list,attr)=>list.length?'<table style="margin-top:8px"><tbody>'+list.map((n,i)=>{ const it=invOf(n); return '<tr><td style="width:44px">'+imgOf(n)+'</td><td>'+esc(n)+(it?' <span class="mini">· '+esc([it.size?'size '+it.size:'no size',it.brand,it.series].filter(Boolean).join(' · '))+'</span>':' <span class="badge warn">not in inventory</span>')+'</td><td class="num"><button class="btn sm danger" data-'+attr+'="'+i+'">Remove</button></td></tr>'; }).join('')+'</tbody></table>':'<div class="mini" style="margin-top:8px">none</div>';
+  let h=tabs+'<p class="mini" style="margin-top:6px">The new picker checklist tells the picker where every product of the stream goes: <span class="badge ok">🖼 Display</span> or <span class="badge">📦 Bin</span> (small products stay off camera). A product goes on the display when <b>any</b> rule below fits it. Sizes are read from the <b>pack class</b> column (L) of the inventory sheet, series and brands from their columns.'+(isDef?' <b>These are the default rules</b> — sizes M, L, XL and the series Pinkies Keyring and Baby Fugg.':'')+'</p>'+
+    '<div class="row" style="margin:10px 0"><div class="kvs"><div class="kv"><div class="n">'+fmt(on)+' / '+fmt(items.length)+'</div><div class="l">products of the inventory go on the display</div></div>'+(cntSize['']?'<div class="kv"><div class="n">'+fmt(cntSize[''])+'</div><div class="l">have no pack class yet</div></div>':'')+'</div><div class="spacer"></div>'+(isDef?'':'<button class="btn ghost" id="dpReset">Reset to the default rules</button>')+'</div>'+
+    '<div class="card"><h2>By size <span class="mini" style="font-weight:400">· pack class</span></h2><div class="row" style="margin-top:10px;gap:10px">'+DISP_SIZES.map(z=>'<label class="btn'+(c.sizes.indexOf(z)>=0?' primary':'')+'" style="cursor:pointer"><input type="checkbox" data-dz="'+z+'"'+(c.sizes.indexOf(z)>=0?' checked':'')+' style="margin-right:8px">'+z+' <span class="mini" style="margin-left:6px;color:inherit;opacity:.75">'+fmt(cntSize[z]||0)+'</span></label>').join('')+'</div></div>'+
+    '<div class="card"><div class="row"><h2>Whole series</h2><div class="spacer"></div><button class="btn primary" id="dpSer">＋ Add a series</button></div><p class="mini" style="margin:6px 0 10px">Every product of the series goes on the display, whatever its size.</p>'+chips(c.series,'dsr',serAll)+'</div>'+
+    '<div class="card"><div class="row"><h2>Whole brands</h2><div class="spacer"></div><button class="btn primary" id="dpBr">＋ Add a brand</button></div><p class="mini" style="margin:6px 0 10px">Every product of the brand goes on the display, whatever its size.</p>'+chips(c.brands,'dbr',brAll)+'</div>'+
+    '<div class="card"><div class="row"><h2>Single products — always on the display</h2><div class="spacer"></div><button class="btn primary" id="dpAdd">＋ Add a product</button></div>'+prods(c.names,'dnm')+'</div>'+
+    '<div class="card"><div class="row"><h2>Single products — never on the display</h2><div class="spacer"></div><button class="btn primary" id="dpHide">＋ Add a product</button></div><p class="mini" style="margin:6px 0 0">Wins over every rule above — the product stays in the bin.</p>'+prods(c.hide,'dhd')+'</div>'+
+    '<p class="mini">A change applies at once to every open picker checklist.</p>';
+  $('#body').innerHTML=h;
+  const upd=fn=>{ const n=dispCfg(); const o={sizes:n.sizes.slice(),series:n.series.slice(),brands:n.brands.slice(),names:n.names.slice(),hide:n.hide.slice()}; fn(o); saveDisp(o); render(); };
+  const addTo=(l,v)=>{ if(v&&!l.some(x=>norm(x)===norm(v))){ l.push(v); l.sort((a,b)=>a.localeCompare(b)); } };
+  $$('[data-dz]').forEach(b=>b.onchange=()=>upd(o=>{ const z=b.dataset.dz; o.sizes=DISP_SIZES.filter(x=>x===z?b.checked:o.sizes.indexOf(x)>=0); }));
+  [['dsr','series'],['dbr','brands'],['dnm','names'],['dhd','hide']].forEach(([a,f])=>$$('[data-'+a+']').forEach(b=>b.onclick=e=>{ e.preventDefault(); upd(o=>{ o[f].splice(+b.dataset[a],1); }); }));
+  const pickFrom=(title,all,have,done)=>{ const names=Object.keys(all).sort((a,b)=>a.localeCompare(b));
+    const m=modal('<h2>'+esc(title)+'</h2><div class="fld"><input id="pfQ" class="tinput" style="width:100%" placeholder="Type to filter" autocomplete="off"></div><div class="plist" id="pfL"></div><div class="row" style="margin-top:14px"><div class="spacer"></div><button class="btn ghost" id="pfX">Cancel</button></div>');
+    const q=m.querySelector('#pfQ'), L=m.querySelector('#pfL'); const draw=()=>{ const t=norm(q.value); const rows=names.filter(n=>!t||norm(n).indexOf(t)>=0);
+      L.innerHTML=rows.length?rows.map(n=>{ const u=have.some(x=>norm(x)===norm(n)); return '<button data-v="'+esc(n)+'"'+(u?' disabled style="opacity:.5"':'')+'><span style="flex:1;text-align:left"><b>'+esc(n)+'</b></span><span class="mini">'+(u?'already added':fmt(all[n])+' product(s)')+'</span></button>'; }).join(''):'<div class="mini" style="padding:12px">Nothing found.</div>';
+      L.querySelectorAll('button[data-v]').forEach(b=>b.onclick=()=>{ const v=b.dataset.v; closeModal(); done(v); }); };
+    q.oninput=draw; draw(); m.querySelector('#pfX').onclick=closeModal; setTimeout(()=>q.focus(),50); };
+  $('#dpSer').onclick=()=>pickFrom('Put the whole series on the display…',serAll,c.series,v=>upd(o=>addTo(o.series,v)));
+  $('#dpBr').onclick=()=>pickFrom('Put the whole brand on the display…',brAll,c.brands,v=>upd(o=>addTo(o.brands,v)));
+  $('#dpAdd').onclick=()=>pickProduct('Always put on the display…',n=>upd(o=>{ addTo(o.names,n); o.hide=o.hide.filter(x=>norm(x)!==norm(n)); }));
+  $('#dpHide').onclick=()=>pickProduct('Never put on the display…',n=>upd(o=>{ addTo(o.hide,n); o.names=o.names.filter(x=>norm(x)!==norm(n)); }));
+  const rs=$('#dpReset'); if(rs) rs.onclick=()=>{ if(!confirm('Go back to the default display rules (sizes M, L, XL + Pinkies Keyring and Baby Fugg)?')) return; SETTINGS.display=null; R.child('settings/display').remove().then(()=>toast('Default rules are back','ok')); render(); };
 }
 
 /* ---------------- review of the loaded file ---------------- */
@@ -639,7 +692,56 @@ function locCell(r){
   if(r.locsBase&&r.locsBase.length) return '<span style="color:var(--muted)" title="This variation is not counted on a shelf of its own — the shelves of the product are shown">'+r.locsBase.slice(0,3).map(x=>esc(x.L)).join('<br>')+'</span>';
   return r.sheetLoc?'<span style="color:var(--muted)" title="Not on a counted shelf — location from the inventory sheet">'+esc(r.sheetLoc)+'</span>':'—';
 }
+const ckTabs=()=>'<div class="seg"><button data-ckv="new" class="'+(VIEW.old?'':'on')+'">🧺 Picker checklist</button><button data-ckv="old" class="'+(VIEW.old?'on':'')+'" title="The checklist as it worked before: one list per set, sample / full quantity by the Picker rules">Old picker list</button></div>';
+const ckWireTabs=()=>$$('[data-ckv]').forEach(b=>b.onclick=()=>{ VIEW.old=b.dataset.ckv==='old'; render(); });
+/* NEW CHECKLIST — one list for the whole stream: every product once, marked with the sets it is in and with
+   "display" or "bin". The display of Set A is built first; the next one is made from it — what repeats stays,
+   what is not needed comes off, what is new is added. */
+function dispRows(s){ const m=new Map(), rks=roundKeys(s);
+  rks.forEach(rk=>linesOf(s,rk).forEach(l=>{ const add=(name,variation,tag)=>{ const key=norm(name)+(variation?'|v:'+norm(variation):''); let e=m.get(key); if(!e){ e={key,name,variation:variation||'',sets:{},tags:[]}; m.set(key,e); } e.sets[rk]=true; if(tag&&e.tags.indexOf(tag)<0) e.tags.push(tag); };
+    if(l.kind==='set') arr(l.comps).forEach(c=>add(c.name,'',arr(l.tags)[0]||l.name)); else add(l.name,l.variation||'',arr(l.tags).indexOf('Random')>=0?'Random':''); }));
+  return [...m.values()].map(e=>{ e.rks=rks.filter(k=>e.sets[k]); e.sig=e.rks.map(k=>String.fromCharCode(65+rks.indexOf(k))).join(''); e.d=dispOf(e.name); e.locs=locsOf(e.name,e.variation); if(e.variation&&!e.locs.length) e.locsBase=locsOf(e.name); const it=invOf(e.name); e.loc=e.locs.length?e.locs[0].L:''; e.sheetLoc=(it&&it.loc&&!/^tba$/i.test(String(it.loc).trim()))?it.loc:''; return e; }); }
+let DK_SORT={k:'sets',dir:1}; try{ const c=JSON.parse(localStorage.getItem('cps.whss.dksort')||'null'); if(c&&/^(loc|name|sets|where)$/.test(c.k)) DK_SORT={k:c.k,dir:c.dir===-1?-1:1}; }catch(e){}
+function sortDisp(rows){ const k=DK_SORT.k, d=DK_SORT.dir; const nm=(a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})||a.variation.localeCompare(b.variation,undefined,{numeric:true});
+  const byLoc=(a,b)=>{ const la=a.loc, lb=b.loc; if(!la||!lb){ if(la||lb) return la?-1:1; return 0; } return la.localeCompare(lb,undefined,{numeric:true}); };
+  return rows.slice().sort((a,b)=>{ if(k==='name') return d*nm(a,b);
+    if(k==='sets') return d*a.sig.localeCompare(b.sig)||((b.d.on?1:0)-(a.d.on?1:0))||nm(a,b);            // Set A first: A, AB, ABC, AC, B, BC, C — display before bin inside a group
+    if(k==='where') return d*((b.d.on?1:0)-(a.d.on?1:0))||a.sig.localeCompare(b.sig)||nm(a,b);
+    return d*byLoc(a,b)||nm(a,b); }); }
+function renderCheckNew(){
+  const s=STREAMS[VIEW.sid]; if(!s){ VIEW={name:'home'}; return render(); }
+  const rks=roundKeys(s), lab=k=>(s.rounds[k]&&s.rounds[k].label)||k; if(VIEW.dset&&rks.indexOf(VIEW.dset)<0) VIEW.dset='';
+  const cur=VIEW.dset||'', pi=cur?rks.indexOf(cur)-1:-1, prev=pi>=0?rks[pi]:'';
+  const all=dispRows(s), picks=(s.picks&&s.picks.disp)||{};
+  const rows=sortDisp(cur?all.filter(r=>r.sets[cur]):all), off=prev?all.filter(r=>r.d.on&&r.sets[prev]&&!r.sets[cur]).sort((a,b)=>a.name.localeCompare(b.name)):[];
+  const done=rows.filter(r=>picks[fbKey(r.key)]).length, nOn=rows.filter(r=>r.d.on).length, stays=prev?rows.filter(r=>r.d.on&&r.sets[prev]).length:0, noSize=rows.filter(r=>r.d.unknown).length;
+  const setBadge=k=>'<span class="badge setb s'+(rks.indexOf(k)%6)+(cur&&k===cur?' cur':'')+'">'+esc(lab(k))+'</span>';
+  const ar=k=>DK_SORT.k===k?' '+(DK_SORT.dir===1?'↑':'↓'):'';
+  let h='<div class="row" style="margin-top:16px"><button class="btn ghost" id="ckBack">← Streams</button><h1>🧺 Picker checklist</h1><span class="mini">'+esc(s.name)+'</span><div class="spacer"></div>'+ckTabs()+'</div>'+
+    '<div class="note"><b>One of each product</b> — the list is the same for every set of the stream, and each line shows the sets it is in. <span class="badge ok">🖼 DISPLAY</span> the product stands on the display (big products, and the series switched on in 🧺 Picker rules → Display). <span class="badge">📦 BIN</span> a small product: it stays in the bin, off camera. Build the display for the first set; for the next set leave what repeats, take off what is not in it and add what is new — choose a set below to see exactly that. A yellow badge <span class="badge var">name</span> means that exact confirmed variation.</div>'+
+    '<div class="row" style="margin-top:12px"><span class="mini">Show</span><div class="seg" id="dkSet"><button data-ds="" class="'+(cur?'':'on')+'">All sets</button>'+rks.map(k=>'<button data-ds="'+k+'" class="'+(cur===k?'on':'')+'">'+esc(lab(k))+'</button>').join('')+'</div><div class="spacer"></div><span class="mini">Sort</span><div class="seg" id="dkSort">'+[['sets','Sets'],['where','Display / bin'],['loc','Location'],['name','Name']].map(x=>'<button data-dsrt="'+x[0]+'" class="'+(DK_SORT.k===x[0]?'on':'')+'">'+x[1]+ar(x[0])+'</button>').join('')+'</div></div>'+
+    '<div class="row" style="margin-top:12px"><div class="kvs"><div class="kv"><div class="n">'+done+' / '+rows.length+'</div><div class="l">picked</div></div><div class="kv"><div class="n">'+nOn+'</div><div class="l">on the display</div></div><div class="kv"><div class="n">'+(rows.length-nOn)+'</div><div class="l">stay in the bin</div></div>'+
+      (prev?'<div class="kv"><div class="n">'+stays+'</div><div class="l">stay from '+esc(lab(prev))+'</div></div><div class="kv"><div class="n">'+(nOn-stays)+'</div><div class="l">to add</div></div><div class="kv"><div class="n">'+off.length+'</div><div class="l">to take off</div></div>':'')+'</div><div class="spacer"></div>'+(done?'<button class="btn ghost" id="ckClear">Clear the ticks</button>':'')+'</div>'+
+    (noSize?'<div class="note warn" style="margin-top:10px"><b>'+noSize+'</b> product(s) have no pack class in the inventory sheet (column L) or are not in it — they are shown as BIN. Fill the size in, or switch them on in 🧺 Picker rules → Display.</div>':'')+
+    (off.length?'<div class="card" style="margin-top:12px;border-color:#5a3a1a"><h2 style="margin:0 0 8px">⬇ Take off the display after '+esc(lab(prev))+' <span class="mini" style="font-weight:400">· not in '+esc(lab(cur))+'</span></h2><div>'+off.map(r=>'<span class="badge" style="font-size:13px;padding:6px 10px;margin:0 6px 6px 0">'+esc(r.name)+(r.variation?' — '+esc(r.variation):'')+(r.rks.some(k=>rks.indexOf(k)>rks.indexOf(cur))?' <span class="mini">· back in '+esc(r.rks.filter(k=>rks.indexOf(k)>rks.indexOf(cur)).map(lab).join(', '))+'</span>':'')+'</span>').join('')+'</div></div>':'')+
+    '<div class="card" style="padding:0;margin-top:12px"><div class="tscroll" style="border:0"><table><thead><tr><th style="width:44px"></th><th style="width:44px"></th><th class="srt" data-dsrt="name">Product'+ar('name')+'</th><th class="srt" data-dsrt="sets">Sets'+ar('sets')+'</th><th class="srt" data-dsrt="where">Where'+ar('where')+'</th><th class="srt" data-dsrt="loc">Location'+ar('loc')+'</th><th class="num" title="Counted in the warehouse minus the units of orders that are not packed yet">Available in WH</th></tr></thead><tbody>'+
+    (rows.length?rows.map(r=>{ const on=!!picks[fbKey(r.key)];
+      const step=prev&&r.d.on?(r.sets[prev]?'<div class="mini" style="color:var(--ok)">= stays from '+esc(lab(prev))+'</div>':'<div class="mini" style="color:var(--info)">＋ add for '+esc(lab(cur))+'</div>'):'';
+      return '<tr class="'+(on?'done':'')+'"><td><input type="checkbox" class="chk" data-dk="'+esc(r.key)+'"'+(on?' checked':'')+'></td><td>'+imgOf(r.name,r.variation)+'</td><td><b>'+esc(r.name)+'</b> '+varBadge(r.variation)+' '+r.tags.map(t=>'<span class="badge '+(t==='Random'?'info':'sub')+'">'+esc(t)+'</span>').join(' ')+'</td>'+
+        '<td>'+r.rks.map(setBadge).join(' ')+'</td>'+
+        '<td title="'+esc(r.d.why)+'">'+(r.d.on?'<span class="badge ok" style="font-size:12.5px">🖼 DISPLAY</span>':'<span class="badge'+(r.d.unknown?' warn':'')+'" style="font-size:12.5px">📦 BIN</span>')+'<div class="mini">'+esc(r.d.why)+'</div>'+step+'</td>'+
+        '<td class="mono">'+locCell(r)+'</td>'+stockCell(r.name,1,r.variation)+'</tr>'; }).join(''):'<tr><td colspan="7" class="mini" style="padding:18px;text-align:center">No products in this stream yet.</td></tr>')+
+    '</tbody></table></div></div>';
+  $('#body').innerHTML=h; ckWireTabs();
+  $('#ckBack').onclick=()=>{ VIEW={name:'home'}; render(); };
+  $$('[data-ds]').forEach(b=>b.onclick=()=>{ VIEW.dset=b.dataset.ds; render(); });
+  $$('[data-dsrt]').forEach(b=>b.onclick=()=>{ const k=b.dataset.dsrt; DK_SORT=(DK_SORT.k===k)?{k,dir:-DK_SORT.dir}:{k,dir:1}; try{ localStorage.setItem('cps.whss.dksort',JSON.stringify(DK_SORT)); }catch(e){} render(); });
+  $$('[data-dk]').forEach(c=>c.onchange=()=>{ const ref=R.child('streams/'+VIEW.sid+'/picks/disp/'+fbKey(c.dataset.dk)); if(c.checked) ref.set(true); else ref.remove(); });
+  const cl=$('#ckClear'); if(cl) cl.onclick=()=>{ if(confirm('Clear all ticks of the picker checklist?')) R.child('streams/'+VIEW.sid+'/picks/disp').remove(); };
+}
+/* OLD PICKER LIST — kept as it was: one list per set, one sample or the full quantity by the Picker rules, Prev. column */
 function renderCheck(){
+  if(!VIEW.old) return renderCheckNew();
   const s=STREAMS[VIEW.sid]; if(!s){ VIEW={name:'home'}; return render(); }
   const rkAll=roundKeys(s);   /* one set at a time: the live round first, else the first one that is not finished */
   if(!VIEW.scope||rkAll.indexOf(VIEW.scope)<0) VIEW.scope=rkAll.find(k=>s.rounds[k].status==='live')||rkAll.find(k=>s.rounds[k].status!=='done')||rkAll[0];
@@ -647,7 +749,7 @@ function renderCheck(){
   const inPrev=rows.filter(r=>r.prev).length;
   const sh=(k,t,cls)=>'<th class="srt'+(cls?' '+cls:'')+'" data-srt="'+k+'" title="Sort by '+t.toLowerCase()+'">'+t+(CK_SORT.k===k?' <span class="ar">'+(CK_SORT.dir===1?(k==='need'||k==='prev'?'▼':'▲'):(k==='need'||k==='prev'?'▲':'▼'))+'</span>':'')+'</th>';
   const done=rows.filter(r=>picks[fbKey(r.key)]).length, units=rows.reduce((a,r)=>a+r.need,0);
-  let h='<div class="row" style="margin-top:16px"><button class="btn ghost" id="ckBack">← Streams</button><h1>🧺 Picker checklist</h1><span class="mini">'+esc(s.name)+'</span><div class="spacer"></div>'+
+  let h='<div class="row" style="margin-top:16px"><button class="btn ghost" id="ckBack">← Streams</button><h1>🧺 Old picker list</h1><span class="mini">'+esc(s.name)+'</span><div class="spacer"></div>'+ckTabs()+
     '<div class="seg">'+roundKeys(s).map(k=>[k,s.rounds[k].label]).map(x=>'<button data-sc="'+x[0]+'" class="'+(scope===x[0]?'on':'')+'">'+esc(x[1])+'</button>').join('')+'</div></div>'+
     '<div class="note">Bring <b>one sample</b> of each product for the display. Products marked <span class="badge">full qty</span> and <span class="badge info">Random</span> are brought in full quantity. Products of a set carry the set’s tag — one sample of the whole set, with the set’s barcode label on it (print it in 🧩 Sets); a set listed in 🧺 Picker rules is brought in full quantity. A yellow badge <span class="badge var">name</span> means that exact confirmed variation must be brought, not a regular blind one.'+(PV?' A <b class="pvy">✓</b> in the <b>Prev.</b> column means the product was in the previous stream — <b>'+esc(PV.name)+'</b> — so it can be taken from that display again.':'')+'</div>'+
     '<div class="row" style="margin-top:12px"><div class="kvs"><div class="kv"><div class="n">'+done+' / '+rows.length+'</div><div class="l">picked</div></div><div class="kv"><div class="n">'+fmt(units)+'</div><div class="l">units to bring</div></div>'+(PV?'<div class="kv"><div class="n">'+inPrev+' / '+rows.length+'</div><div class="l">were in the previous stream</div></div>':'')+'</div><div class="spacer"></div><span class="mini">Sort</span><div class="seg" id="ckSort">'+[['loc','Location'],['name','Name'],['need','Quantity']].concat(PV?[['prev','Prev. stream']]:[]).map(x=>'<button data-srt="'+x[0]+'" class="'+(CK_SORT.k===x[0]?'on':'')+'">'+x[1]+(CK_SORT.k===x[0]?' '+(CK_SORT.dir===1?(x[0]==='need'||x[0]==='prev'?'↓':'↑'):(x[0]==='need'||x[0]==='prev'?'↑':'↓')):'')+'</button>').join('')+'</div>'+(done?'<button class="btn ghost" id="ckClear">Clear the ticks</button>':'')+'</div>'+
@@ -658,7 +760,7 @@ function renderCheck(){
         (PV?'<td style="text-align:center">'+(r.prev?'<span class="pvy" title="Was in '+esc(PV.name)+' · '+esc(r.prev.join(', '))+'">✓</span>':'<span class="pvn" title="Not in '+esc(PV.name)+'">—</span>')+'</td>':'')+
         '<td class="mono">'+locCell(r)+'</td><td class="num" style="font-size:17px;font-weight:700">'+r.need+'</td>'+stockCell(r.name,r.need,r.variation)+'</tr>'; }).join('')+
     '</tbody></table></div></div>';
-  $('#body').innerHTML=h;
+  $('#body').innerHTML=h; ckWireTabs();
   $('#ckBack').onclick=()=>{ VIEW={name:'home'}; render(); };
   $$('[data-sc]').forEach(b=>b.onclick=()=>{ VIEW.scope=b.dataset.sc; render(); });
   $$('[data-srt]').forEach(b=>b.onclick=()=>{ const k=b.dataset.srt; CK_SORT=(CK_SORT.k===k)?{k,dir:-CK_SORT.dir}:{k,dir:1}; try{ localStorage.setItem('cps.whss.cksort',JSON.stringify(CK_SORT)); }catch(e){} render(); });
