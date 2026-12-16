@@ -95,7 +95,7 @@ table.two tr.warnrow td{background:#221d0d} table.two tr.warnrow td:first-child{
        (read in the browser, nothing stored; "Send to Orders" writes days/{day}/{pid}/rows).
    Read-only: inventory sheet (names, variations, UPC = column E, qty = column G).
    ============================================================ */
-const BUILD='2026-12-14a';
+const BUILD='2026-12-16a';
 const INVENTORY_SHEET_ID='13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw';
 const DEFAULT_RULES_URL='https://docs.google.com/spreadsheets/d/1ubC3c480zV34fXsWxgZvXTxth-PGEb3g9hfKr8gKoAA/edit';
 const DEFAULT_TEMPLATE_URL='https://docs.google.com/spreadsheets/d/1zao37QlGKfcK9EpPWo84pr9KhhIY0xL2eVKPmDHZpkk/edit';
@@ -427,7 +427,7 @@ function openBundles(pid){ const rid=rk(pid), p=PLATFORMS[rid]; const draw=()=>{
    PREPARE THE IMPORT SHEET — a copy of the template for a date, made by the Google script
    ============================================================ */
 function openPrepare(){ let day=DAY; const has=!!String((SETTINGS||{}).relayUrl||'').trim();
-  const d=modal('<h2>🗂 Prepare the import sheet</h2><p class="mini">Makes a copy of the template in the same Google Drive folder, shared with the same people, named with the date instead of “000”. In the copy only the date in <b>SOH Copy!A1</b> is changed'+'; the tabs Main and SOH Copy stay as they are in the template.</p>'+
+  const d=modal('<h2>🗂 Prepare the import sheet</h2><p class="mini">Makes a copy of the template in the same Google Drive folder, shared with the same people, named with the date instead of “000”. In the copy the tab <b>SOH Copy</b> gets the date in A1 and, from Daily SOH (read only): the week tab in P1, the first and last product row of that day in O2 / P2, and the product names of that day from A3 down. Everything else stays as it is in the template.</p>'+
     '<div class="row" style="align-items:flex-end"><div class="fld" style="margin-top:6px"><label>Date</label><input id="ppDay" class="tinput" type="date" value="'+day+'" style="color-scheme:dark"></div><div class="fld" style="flex:1;margin-top:6px"><label>Name of the new sheet</label><input id="ppName" class="tinput" readonly style="opacity:.8"></div></div>'+
     '<div id="ppInfo" class="mini" style="margin-top:10px"></div>'+(has?'':'<div class="note warn">The Google script is not connected yet. Open ⚙ Platforms & sources, paste its web app link and press Test.</div>')+
     '<div class="row" style="margin-top:16px"><button class="btn primary" id="ppGo" style="flex:1;padding:12px" '+(has?'':'disabled')+'>Create the sheet</button><a class="btn" target="_blank" rel="noopener" href="'+esc(templateUrl())+'">↗ Template</a><button class="btn ghost" id="ppX">Close</button></div>');
@@ -436,7 +436,7 @@ function openPrepare(){ let day=DAY; const has=!!String((SETTINGS||{}).relayUrl|
   const show=()=>{ d.querySelector('#ppName').value=nameFor(day); };
   d.querySelector('#ppDay').onchange=e=>{ day=e.target.value||DAY; show(); info.innerHTML=''; go.textContent='Create the sheet'; delete go.dataset.force; }; show();
   d.querySelector('#ppX').onclick=()=>{ closeModal(); render(); };
-  const done=j=>{ info.innerHTML='<div class="note" style="border-color:#2a4a36;background:#11211a;color:var(--ok)">✓ '+(j.existed?'This sheet already exists':'Created')+': <b>'+esc(j.name)+'</b>'+(j.a1?' · SOH Copy!A1 = '+esc(j.a1):'')+(j.shared!=null?' · shared with '+j.shared+' people/groups like the template':'')+(j.note?'<br>'+esc(j.note):'')+'<div style="margin-top:8px"><a class="btn primary" target="_blank" rel="noopener" href="'+esc(j.url)+'">↗ Open the import sheet</a></div></div>'; };
+  const done=j=>{ info.innerHTML='<div class="note" style="border-color:#2a4a36;background:#11211a;color:var(--ok)">✓ '+(j.existed?'This sheet already exists':'Created')+': <b>'+esc(j.name)+'</b>'+(j.a1?' · SOH Copy!A1 = '+esc(j.a1):'')+(j.soh?' · P1 = '+esc(j.soh.tab)+' · O2 = '+j.soh.first+' · P2 = '+j.soh.last+' · '+j.soh.count+' product names from A3':'')+(j.shared!=null?' · shared with '+j.shared+' people/groups like the template':'')+(j.note?'<br>'+esc(j.note):'')+'<div style="margin-top:8px"><a class="btn primary" target="_blank" rel="noopener" href="'+esc(j.url)+'">↗ Open the import sheet</a></div></div>'; };
   go.onclick=async()=>{ go.disabled=true; const was=go.textContent; go.textContent='Working… (10–30 s)'; info.innerHTML='';
     try{ const j=await relay('prepare',{day,force:go.dataset.force==='1'}); if(j.templateName&&j.templateName!==SETTINGS.templateName) R.child('settings/templateName').set(j.templateName);
       if(j.existed&&go.dataset.force!=='1'){ done(j); go.textContent='Create one more copy anyway'; go.dataset.force='1'; go.disabled=false; }
