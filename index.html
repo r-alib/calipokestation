@@ -1131,7 +1131,7 @@ const EXTERNAL_MODES = { avgcost:'avg-cost.html', fuggler:'fuggler-inventory.htm
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-12-11b · new mode for admins: 🔎 INVENTORY CHECKER (system · Daily SOH · to pack · reserved · damaged · confirmed · available) with the Discrepancy Checker';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-17a · LIVE STREAM PICK & PACK: choose the tab of the sales report — every tab of the file is listed';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -2051,22 +2051,27 @@ function lsArr(g){ return g?(Array.isArray(g)?g:Object.values(g)).filter(Boolean
 function lsOrderGames(shiftId, platform){ const sh=SHIFTS[shiftId]||{}; const pg=sh.pgames&&sh.pgames[safeKey(platform||'')]; return pg?lsArr(pg.ids):lsShiftGames(shiftId); }
 
 /* ---- read the file ---- */
-function lsReadReport(buf, fileName){
+function lsReadReport(buf, fileName, tabName){
   const wb=XLSX.read(buf,{type:'array'});
   const find=(h,exact,part)=>{ const hs=h.map(norm); for(const w of exact){ const i=hs.indexOf(w); if(i>=0) return i; } for(let i=0;i<hs.length;i++) if(part.some(w=>hs[i].includes(w))) return i; return -1; };
-  let pick=null; const seen=[];
-  for(let si=wb.SheetNames.length-1; si>=0; si--){
-    const sn=wb.SheetNames[si];
-    if(/^\s*to ship order-/i.test(sn)){ seen.push('“'+sn+'” — a “To Ship order-” tab, never read'); continue; }
-    const rows=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:false,defval:''}); if(rows.length<2) continue;
+  /* every tab of the workbook is looked at; the person can choose any tab that has Surprise Set sales.
+     Taken first: the last tab with “s-” products that is not a raw “To Ship order-” export; if there is none, the last one that is. */
+  const tabs=[], data={};
+  for(const sn of wb.SheetNames){
+    const rows=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:false,defval:''}); const t={name:sn, toShip:/^\s*to ship order-/i.test(sn), s:0, rows:Math.max(0,rows.length-1), ok:false, why:''}; tabs.push(t);
+    if(rows.length<2){ t.why='empty'; continue; }
     const h=rows[0];
     const ci={tr:find(h,['tracking','tracking id','tracking number','tracking #'],['tracking']), nm:find(h,['product name','item name'],['product name']),
               va:find(h,['variation'],['variation']), q:find(h,['quantity','qty'],[]), on:find(h,['order id','order number','order #'],['order id']), st:find(h,['order status'],[])};
-    if(ci.tr<0||ci.nm<0){ seen.push('“'+sn+'” — no Tracking / Product Name columns'); continue; }
-    if(!rows.slice(1).some(r=>/^\s*s\s*-\s*\S/i.test(String(r[ci.nm]||'')))){ seen.push('“'+sn+'” — no “s-” products'); continue; }
-    pick={sn, rows, ci, raw:XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:true,defval:''})}; break;
+    if(ci.tr<0||ci.nm<0){ t.why='no Tracking / Product Name columns'; continue; }
+    t.s=rows.slice(1).filter(r=>/^\s*s\s*-\s*\S/i.test(String(r[ci.nm]||''))).length;
+    if(!t.s){ t.why='no “s-” products'; continue; }
+    t.ok=true; data[sn]={rows, ci};
   }
-  if(!pick) throw new Error('No tab with Surprise Set sales was found — it needs the columns Tracking and Product Name, and product names that start with “s-”. Tabs checked: '+(seen.join('; ')||'none'));
+  const good=tabs.filter(t=>t.ok); let chosen=tabName?good.find(t=>t.name===tabName):null;
+  if(!chosen){ const plain=good.filter(t=>!t.toShip); chosen=plain.length?plain[plain.length-1]:good[good.length-1]; }
+  if(!chosen) throw new Error('No tab with Surprise Set sales was found — it needs the columns Tracking and Product Name, and product names that start with “s-”. Tabs checked: '+(tabs.map(t=>'“'+t.name+'” — '+t.why).join('; ')||'none'));
+  const pick={sn:chosen.name, rows:data[chosen.name].rows, ci:data[chosen.name].ci, raw:XLSX.utils.sheet_to_json(wb.Sheets[chosen.name],{header:1,raw:true,defval:''})};
   const {rows, raw, ci}=pick; const lines=[], other=new Map(); let noTrack=0, cancelled=0;
   const id=(r,c)=>c<0?'':String(idCell(rows,raw,r,c)||'').replace(/[\s ]+/g,'');
   for(let r=1;r<rows.length;r++){ const row=rows[r]; const pn=String(row[ci.nm]??'').trim(); if(!pn) continue;
@@ -2077,7 +2082,7 @@ function lsReadReport(buf, fileName){
     lines.push({orderId:id(r,ci.on), tracking:tr, name:m[1].trim().replace(/\s+/g,' '), variation:ci.va>=0?String(row[ci.va]??'').trim():'', qty});
   }
   const fn=String(fileName||''); const platform=lsFilePlatform(fn);
-  return {fileName:fn, tab:pick.sn, lines, other, noTrack, cancelled, platform, date:lsFileDate(fn), hasOrderCol:ci.on>=0};
+  return {fileName:fn, tab:pick.sn, tabs, lines, other, noTrack, cancelled, platform, date:lsFileDate(fn), hasOrderCol:ci.on>=0};
 }
 
 /* ---- what is a report product in our inventory? ---- */
@@ -2128,14 +2133,16 @@ function lsBundleComp(bd, gameIds){ const d=LS_BDEFS[bd]||{}; let c=d.items||{},
   const o={}; for(const k in c) o[k]=+c[k]||1; return o; }
 
 /* ---- the review screen ---- */
-function lsStart(buf, fileName, mode){
-  let rep; try{ rep=lsReadReport(buf, fileName); }catch(e){ gstatus('ord','Could not read the sales report: '+e.message,'err'); toast('Could not read the sales report: '+e.message,'err',7000); return; }
-  if(!rep.lines.length){ const msg='No Surprise Set lines with a tracking number in “'+rep.tab+'”.'; gstatus('ord',msg,'err'); toast(msg,'err',5000); return; }
+function lsStart(buf, fileName, mode, tabName, keep){
+  let rep; try{ rep=lsReadReport(buf, fileName, tabName); }catch(e){ gstatus('ord','Could not read the sales report: '+e.message,'err'); toast('Could not read the sales report: '+e.message,'err',7000); return; }
+  if(!rep.lines.length){ const msg='No Surprise Set lines with a tracking number in “'+rep.tab+'”.'; gstatus('ord',msg,'err'); toast(msg,'err',5000); if(keep) lsRenderReview(); return; }
   const pm=new Map();
   for(const ln of rep.lines){ const k=norm(ln.name)+'||'+norm(ln.variation); let p=pm.get(k); if(!p){ p={name:ln.name, variation:ln.variation, units:0, lines:0}; pm.set(k,p); } p.units+=ln.qty; p.lines++; }
   const prods=[...pm.values()].sort((a,b)=>a.name.localeCompare(b.name));
   /* the shift is found by the DATE of the file, never by which shift happens to be open */
-  LSR={rep, prods, mode, games:null, showAll:false, target:undefined, fileDate:rep.date?Object.assign({},rep.date):null, filePlatform:rep.platform};
+  const fileDate=rep.date?Object.assign({},rep.date):null, filePlatform=rep.platform;
+  if(keep){ if(keep.platform) rep.platform=keep.platform; if(keep.date) rep.date=keep.date; }                 // another tab of the same file: what the person already picked stays
+  LSR={rep, prods, mode, games:null, showAll:false, target:undefined, fileDate, filePlatform, buf, fileName};
   if(!rep.date && mode==='sync' && CUR_SHIFT){ const d=lsFileDate(shiftName(CUR_SHIFT)); if(d) rep.date=d; }     // no date in the file name → the open shift's date is offered
   lsRenderReview(); $('#lsReview').classList.remove('hide');
 }
@@ -2195,7 +2202,7 @@ function lsRenderReview(){
       '. '+((tpg||inShift)?'<b>'+esc(rep.platform)+'</b> is already loaded there'+(inShift?' ('+fmtN(inShift)+' parcels)':'')+' — it is compared with this file: new orders are added, orders missing from the file are removed, changed orders are updated.':'<b>'+esc(rep.platform)+'</b> is added to it as a new platform.')+
       ' Other platforms of the shift are not touched.</div>';
   box.innerHTML='<div class="pickhead">📄 Sales report — one file, one platform'+(ready?' · '+esc(rep.platform)+' · '+esc(dname):'')+'</div>'+
-    '<div class="lsmeta" style="align-items:center"><span>File <b>'+esc(rep.fileName||'—')+'</b></span><span>Tab <b>'+esc(rep.tab)+'</b></span>'+
+    '<div class="lsmeta" style="align-items:center"><span>File <b>'+esc(rep.fileName||'—')+'</b></span><span>Tab '+((rep.tabs||[]).length>1&&LSR.buf?'<select id="lsTab" class="tinput" style="width:auto;max-width:340px;padding:4px 8px;font-size:13px" title="Every tab of the file. Choose the one with the sales of this stream.">'+rep.tabs.map(t=>'<option value="'+esc(t.name)+'"'+(t.name===rep.tab?' selected':'')+(t.ok?'':' disabled')+'>'+esc(t.name)+' — '+(t.ok?fmtN(t.s)+' “s-” line(s) of '+fmtN(t.rows):t.why)+'</option>').join('')+'</select>':'<b>'+esc(rep.tab)+'</b>')+'</span>'+
       '<span>Platform <select id="lsPlat" class="tinput" style="width:auto;max-width:220px;padding:4px 8px;font-size:13px"'+(rep.platform?'':' data-miss="1"')+'>'+(rep.platform?'':'<option value="" selected>— pick —</option>')+plist.map(x=>'<option value="'+esc(x)+'"'+(norm(x)===norm(rep.platform)?' selected':'')+'>'+esc(x)+'</option>').join('')+'<option value="__other">Other…</option></select></span>'+
       '<span>Shift date <input type="date" id="lsDate" class="tinput" style="width:auto;padding:3px 8px;font-size:13px;color-scheme:dark" value="'+dIso+'"></span>'+
       '<span><b>'+fmtN(tracks.size)+'</b> parcels (tracking numbers)</span><span><b>'+fmtN(orders.size)+'</b> orders</span><span><b>'+fmtN(LSR.prods.reduce((a,p)=>a+p.units,0)-skipU)+'</b> units</span></div>'+
@@ -2207,6 +2214,7 @@ function lsRenderReview(){
     (noGames?'<div class="lsnote warn">No game is ticked — packed units would be taken straight off the <b>Stockroom</b> instead.</div>':short?'<div class="lsnote warn">'+short+' product(s) are short in the ticked games (orange numbers). You can go on: the missing units are written to the first game and it goes below zero for them.</div>':'')+
     (oth.length||rep.noTrack||rep.cancelled?'<details class="lsdet"><summary>Not imported: '+(oth.length?fmtN(oth.reduce((a,x)=>a+x[1],0))+' unit(s) of regular sales (no “s-”)':'')+(rep.noTrack?(oth.length?' · ':'')+fmtN(rep.noTrack)+' unit(s) without a tracking number':'')+(rep.cancelled?' · '+fmtN(rep.cancelled)+' cancelled':'')+'</summary>'+oth.map(x=>'<div class="lsmut">'+fmtN(x[1])+' × '+esc(x[0])+'</div>').join('')+'</details>':'')+
     '<div class="lsfoot"><button class="btn ghost" id="lsRulesFromReview">🔗 Name rules</button><div class="spacer" style="flex:1"></div><button class="btn ghost" id="lsCancel">Cancel</button><button class="btn primary lg" id="lsConfirm"'+(bad||!tracks.size||!ready?' disabled':'')+'>'+(!LSR.target?'Create shift '+esc(dname||''):(tpg||inShift)?'Update '+esc(rep.platform||''):'Add '+esc(rep.platform||'')+' to the shift')+' · '+fmtN(tracks.size)+' parcels</button></div>';
+  { const ts=$('#lsTab'); if(ts) ts.onchange=()=>{ const cur=LSR.rep; lsStart(LSR.buf, LSR.fileName, LSR.mode, ts.value, {platform:cur.platform, date:cur.date}); }; }
   { const ps=$('#lsPlat'); if(ps) ps.onchange=()=>{ let v=ps.value;
       if(v==='__other'){ v=(prompt('Platform name (as it should appear on the tile):', rep.platform||'')||'').trim().replace(/\s+/g,' ').slice(0,40); if(!v){ lsRenderReview(); return; } const ex=lsKnownPlatforms().find(x=>norm(x)===norm(v)); if(ex) v=ex; }
       if(!v){ return; } rep.platform=v; LSR.games=null; lsRenderReview(); };
