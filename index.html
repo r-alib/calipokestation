@@ -610,6 +610,7 @@ td.num,th.num{text-align:right; font-family:var(--mono)}
 .rcarow.live{border-color:#473a1c; background:#1b1810}
 .rcarow.live .an{color:var(--warn)}
 .rcarow .btn{padding:8px 13px; font-size:13px}
+.rcpo{display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); white-space:nowrap} .rcpo input{width:190px; background:var(--panel); border:1px solid var(--border); border-radius:8px; color:var(--ink); padding:7px 9px; font-size:13px; font-family:inherit} .rcpo input:focus{outline:none; border-color:var(--accent)}
 .rcput{display:flex; flex-direction:column; gap:8px}
 .rcputrow{display:grid; grid-template-columns:48px 1fr; gap:12px; align-items:start; background:var(--panel2); border:1px solid var(--border); border-radius:12px; padding:10px 12px}
 .rcputrow img{width:48px; height:48px; object-fit:cover; border-radius:8px; background:var(--panel); border:1px solid var(--border)}
@@ -1131,7 +1132,7 @@ const EXTERNAL_MODES = { avgcost:'avg-cost.html', fuggler:'fuggler-inventory.htm
   hub:       'https://calipokehouse-ops-center.streamlit.app/'     // every company system in one place — always the last tile
 };
 
-const BUILD = '2026-12-17a · LIVE STREAM PICK & PACK: choose the tab of the sales report — every tab of the file is listed';   // bump when you change this file; visible in the header
+const BUILD = '2026-12-18a · NEW SHIPMENT: Purchase Order Number in the Finished list (goes to the Slack thread of the receiving)';   // bump when you change this file; visible in the header
 const STALE_MS = 90000;      // claim auto-takeover if holder goes silent
 const HEARTBEAT_MS = 20000;
 
@@ -5540,6 +5541,8 @@ function rcNormalizeSession(raw){
   s.palletize = pz;
   s.putaway = (raw.putaway && typeof raw.putaway==='object') ? raw.putaway : {};   // where the goods went after receiving
   s.slack = (raw.slack && typeof raw.slack==='object') ? raw.slack : null;         // {ts, at, by, flagged, error}
+  s.po = String(raw.po==null?'':raw.po);                                           // Purchase Order Number, typed in the Finished list
+  s.poSlack = (raw.poSlack && typeof raw.poSlack==='object') ? raw.poSlack : null;  // {po, at, by} — the number the bot put into the Slack thread
   return s;
 }
 
@@ -5549,7 +5552,7 @@ let _rcDirty={};                // id -> this device has unsent or unconfirmed c
 let _rcSent={};                 // id -> JSON of the last state this device put on the wire
 let _rcSuppressRender=false;
 
-const RC_TOP_FIELDS=['id','startedAt','dateStr','supplier','method','carrier','stage','palletize','finished','finishedAt','finishedBy','slack'];
+const RC_TOP_FIELDS=['id','startedAt','dateStr','supplier','method','carrier','stage','palletize','finished','finishedAt','finishedBy','slack','po','poSlack'];
 const _j = v => JSON.stringify(v===undefined?null:v);
 
 function rcSaveLocal(){
@@ -6405,10 +6408,12 @@ function rcSessionRow(s){
   return '<div class="rcarow'+(fin?'':' live')+'">'+
     '<div><div class="an">'+esc(s.supplier||'—')+' · '+esc(s.dateStr)+'</div>'+
     '<div class="am">'+esc(how)+' · '+
-      (fin ? (s.units.length+' '+W+'s · '+units+' units'+(s.slack&&s.slack.ts?' · 📣 posted':' · <span style="color:var(--warn)">not posted to Slack</span>'))
+      (fin ? (s.units.length+' '+W+'s · '+units+' units'+(s.slack&&s.slack.ts?' · 📣 posted':'')+(s.po&&s.poSlack&&s.poSlack.po===s.po?' · PO in the Slack thread ✓':''))
            : (counted+'/'+s.units.length+' '+W+'s counted · '+units+' units so far'))+
     '</div></div><div class="spacer" style="flex:1"></div>'+
-    (fin ? '<button class="btn ghost" data-report="'+esc(s.id)+'">Report</button>'+
+    (fin ? '<label class="rcpo" title="Purchase Order Number of this receiving. Saved when you press Enter or leave the field; the bot then adds it to the Slack thread of this receiving."><span>PO #</span><input id="rcpo_'+esc(safeKey(s.id))+'" data-po="'+esc(s.id)+'" value="'+esc(s.po||'')+'" placeholder="Purchase Order Number" autocomplete="off" maxlength="60"></label>'+
+           (s.po&&!(s.poSlack&&s.poSlack.po===s.po)?'<button class="btn ghost" data-posend="'+esc(s.id)+'" title="This number is saved but is not in the Slack thread yet — send it now">→ Slack</button>':'')+
+           '<button class="btn ghost" data-report="'+esc(s.id)+'">Report</button>'+
            (rcCanPutaway() ? '<button class="btn '+(rcPutLeft(s)>0?'primary':'ghost')+'" data-put="'+esc(s.id)+'" title="Put the received goods on warehouse locations or send them to the store">📦 Put away'+(rcPutLeft(s)>0?' <b>'+fmtN(rcPutLeft(s))+'</b>':' ✓')+'</button>' : '')
          : '<button class="btn primary" data-open="'+esc(s.id)+'">Continue</button>')+
     (IS_ADMIN ? '<button class="btn danger ghost" data-del="'+esc(s.id)+'">Delete</button>' : '')+
@@ -6443,6 +6448,8 @@ function rcWireHome(){
   const rl=$('#rcReload'); if(rl) rl.onclick=rcReloadFromCloud;
   $$('#rcArea [data-open]').forEach(b=>b.onclick=()=>rcOpenSession(b.dataset.open));
   $$('#rcArea [data-report]').forEach(b=>b.onclick=()=>rcOpenSession(b.dataset.report));
+  $$('#rcArea [data-po]').forEach(i=>{ i.onchange=()=>rcSavePo(i.dataset.po, i.value); i.onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); i.blur(); } }; });
+  $$('#rcArea [data-posend]').forEach(b=>b.onclick=async()=>{ b.disabled=true; b.textContent='Sending…'; await rcSendPo(b.dataset.posend); });
   $$('#rcArea [data-del]').forEach(b=>b.onclick=()=>rcDeleteSession(b.dataset.del));
   $$('#rcArea [data-put]').forEach(b=>b.onclick=()=>rcOpenPutaway(b.dataset.put));
 }
@@ -7053,6 +7060,34 @@ function rcWireReport(){
     rcSaveLocal(); toast('Receiving finished','ok',3000); rcRender();
   };
 }
+/* ---- Purchase Order Number of a finished receiving ----
+   Saved with the receiving; then the bot is asked to put it into the Slack thread of that receiving's post.
+   The bot is asked only if it says it knows how (GET …?cap=1 → {po:true}) — an older bot would treat the request as a new receiving. */
+let _rcPoCap=null;
+async function rcPoCapable(){ if(_rcPoCap===true) return true; if(!RC_SLACK_URL) return false;
+  try{ const r=await fetch(RC_SLACK_URL+(RC_SLACK_URL.indexOf('?')<0?'?':'&')+'cap=1',{redirect:'follow'}); const j=await r.json(); _rcPoCap=!!(j&&j.po); }catch(e){ _rcPoCap=false; }
+  return _rcPoCap; }
+async function rcSavePo(id, value){
+  const s=RC.sessions.find(x=>x.id===id); if(!s) return; const po=String(value||'').trim().replace(/\s+/g,' ').slice(0,60);
+  const el=document.getElementById('rcpo_'+safeKey(id)); if(el) el.value=po;
+  if(po===(s.po||'')) return;
+  s.po=po; rcPushSession(s.id); rcSaveLocal();
+  if(!po){ toast('Purchase Order Number removed','ok'); rcRenderKeepingFocus(); return; }
+  toast('PO # '+po+' saved','ok',2200);
+  await rcSendPo(id); }
+/* ask the bot to put the saved number into the Slack thread (also the "→ Slack" button of a number that is not there yet) */
+async function rcSendPo(id){
+  const s=RC.sessions.find(x=>x.id===id); if(!s||!s.po) return; const po=s.po;
+  if(!(await rcPoCapable())){ toast('PO # saved. It was NOT added to the Slack thread: the Slack bot has to be updated first.','warn',6500); rcRenderKeepingFocus(); return; }
+  let idToken=''; try{ idToken=await CPAuth.idToken(); }catch(e){}
+  const body={action:'po', idToken, sessionId:s.id, po, prevPo:(s.poSlack&&s.poSlack.po)||'', ts:(s.slack&&s.slack.ts)||'', supplier:s.supplier||'', date:s.dateStr||'', finishedAt:s.finishedAt||0, by:MY_NAME||''};
+  try{ const r=await fetch(RC_SLACK_URL,{method:'POST', body:JSON.stringify(body), headers:{'Content-Type':'text/plain;charset=utf-8'}, redirect:'follow'}); const j=await r.json();
+    if(!j.ok) throw new Error(j.error||'bot error');
+    s.poSlack={po, at:Date.now(), by:MY_NAME||''}; if(j.ts&&!(s.slack&&s.slack.ts)){ s.slack=Object.assign({},s.slack||{},{ts:j.ts,at:(s.slack&&s.slack.at)||s.finishedAt||Date.now()}); delete s.slack.error; }
+    rcPushSession(s.id); rcSaveLocal(); toast('PO # '+po+' added to the Slack thread of this receiving','ok',4000);
+  }catch(e){ toast('PO # saved, but it was not added to the Slack thread: '+((e&&e.message)||e),'warn',7000); }
+  rcRenderKeepingFocus(); }
+
 /* send the finished receiving to the bot: report text + Excel + product names */
 async function rcPostSlack(s){
   if(!RC_SLACK_URL){ s.slack={error:'bot not configured', at:Date.now()}; rcPushSession(s.id); return false; }
