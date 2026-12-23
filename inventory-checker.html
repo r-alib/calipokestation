@@ -119,6 +119,7 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
 .ied .ieadd input{background:var(--bg); border:1.5px solid var(--line); border-radius:8px; color:var(--ink); font-family:var(--mono); font-size:13px; padding:6px 9px; width:170px}
 .ctbl tbody tr[data-k]{cursor:pointer}
 .ckonly{display:none} body.chkmode .ckonly{display:inline-flex} body.chkmode #viewSeg button:not(.ckonly), body.chkmode #toolbar .tlab, body.chkmode #tabSel, body.chkmode #newCountBtn, body.chkmode #baseInfo, body.chkmode .pill.hm{display:none}
+#dkTbl tr.ckdone>td{opacity:.62} #dkTbl tr.ckdone>td.ckchk{opacity:1}
 .cklink{cursor:pointer; text-decoration:underline dotted} #ckTbl td .mini, #dkTbl td .mini{font-family:var(--body); font-weight:400} .ckrooms{border-top:1px dashed var(--line); margin-top:4px} .ckgrid{display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:8px} .ckrooms .ierow{grid-template-columns:118px 1fr auto; padding:6px 10px} .ckrooms .iel{font-family:var(--body); font-size:13px} #view-chk .tscroll, #view-disc .tscroll{max-height:76vh}
 .ctbl td.cdiff{color:var(--err); font-weight:700; background:#2a1519}
 .ctbl td.cok{color:var(--ok)}
@@ -489,7 +490,7 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
   <!-- ============ DISCREPANCY CHECKER (admins) ============ -->
   <section id="view-disc" class="hide">
     <div class="rcrow" style="margin-bottom:10px"><h1>⚖ Discrepancy Checker</h1><div class="spacer"></div><span class="mini" id="dkInfo"></span><button class="btn sm" id="dkCsv">⬇ CSV</button><button class="btn sm primary" id="dkUpd">↻ Update</button></div>
-    <div class="mini" style="margin-bottom:10px">The system against Daily SOH. <b>Warehouse</b>: counted − damaged − to pack in Pick &amp; Pack ↔ WH EOD SOH. <b>LS</b>: the rooms of CPH Inventory + units inside open games ↔ LS EOD SOH. Click a line to open its places and correct the quantity — warehouse shelves and rooms.</div>
+    <div class="mini" style="margin-bottom:10px">The system against Daily SOH. <b>Warehouse</b>: Δ WH = WH system − Damaged − to pack in Pick &amp; Pack − WH EOD SOH (Daily SOH does not hold damaged units, the system does). <b>LS</b>: the rooms of CPH Inventory + units inside open games ↔ LS EOD SOH. Click a line to open its places and correct the quantity — warehouse shelves and rooms. <b>Checked</b>: tick a product after you have checked it and the difference is real; when a correction made here removes the difference, the tick appears by itself.</div>
     <div class="rcrow" style="gap:8px;align-items:center;flex-wrap:wrap"><div class="seg" id="dkScope"></div><div class="seg" id="dkShow"></div><div class="seg" id="dkSort"></div></div>
     <div class="rcrow" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px"><input id="dkQ" class="tinput" style="max-width:380px" placeholder="Search by name, or scan / type a barcode…" autocomplete="off"><span id="dkFilters" style="display:flex;gap:8px;flex-wrap:wrap"></span><button class="btn sm ghost" id="dkClear">✕ Clear</button></div>
     <div class="tscroll"><table class="ttbl ctbl" id="dkTbl"></table></div>
@@ -562,7 +563,7 @@ h2{font-family:var(--disp); font-weight:600; font-size:19px; margin:0 0 4px}
 const COUNT_SHEET_ID = '1DvKRxE1TwQ4TdOUPy7Va5dTOfpJ48fCDkKLqq9yKTAU';     // counting workbook — always this one
 const INVENTORY_SHEET_ID = '13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw'; // company inventory (images, barcodes)
 const DB_PATH = 'packstation/stockCount';
-const BUILD='2026-12-23a · INVENTORY CHECKER: a product that is not in the counting workbook is counted on FL-006 right here';
+const BUILD='2026-12-23c · DISCREPANCY CHECKER: “Checked” tick with the name · open to Packer, Receiver, WH Backend, Admin';
 const LS = { mirror:'cpsInv3.mirror', cat:'cpsInv3.cat', view:'cpsInv3.view', shelf:'cpsInv3.shelf' };
 const STATION_LOGO = 'https://i.postimg.cc/VkfXDqWf/images.jpg';
 const STATION_FILE = 'index.html';
@@ -2466,8 +2467,32 @@ const ckRoomName=id=>{ const r=CK_ROOMS.find(x=>x[0]===id); return r?r[1]:id; };
 const ckFb=k=>String(k).replace(/[.#$\/\[\]]/g,'_');
 let CKF={q:'',type:'',brand:'',series:'',only:'all',scope:'all',diff:true,dq:'',sort:'name',lim:300}, CK_BAL={}, CK_SUBS={}, CK_LS={p:{},at:0}, CK_ON=false, CK_OPEN=null, _ckT=null;
 const ckSoon=()=>{ clearTimeout(_ckT); _ckT=setTimeout(()=>{ if((VIEW==='chk'||VIEW==='disc')&&!ckEditing()) renderAll(); },200); };      /* the History view is not redrawn by live data: it shows the period that was read */
-const ckEditing=()=>{ const a=document.activeElement; return !!(a&&a.tagName==='INPUT'&&(a.closest('.ied')||a.closest('.ckrooms'))); };
+const ckEditing=()=>{ const a=document.activeElement; return !!(a&&a.tagName==='INPUT'&&(a.closest('.ied')||a.closest('.ckrooms')||a.closest('.ckloose'))); };
+/* WHO MAY OPEN IT: the same people who count the warehouse in INVENTORY — Admin, WH Backend, Packer, Receiver.
+   (If the role matrix of CALIPOKE ADMIN gets a "checker" line one day, that line decides.) A room of CPH Inventory
+   can be corrected only by a role that has that room in CPH Inventory; everybody else sees it read-only. */
+const CK_ROLES=['admin','wh_backend','packer','receiver'];
+function ckCanOpen(u){ u=u||(window.CPAuth&&CPAuth.user)||{}; const m=((window.CPAuth&&CPAuth.ACCESS)||{}).station||{}; return m.checker?CPAuth.can('checker','station'):CK_ROLES.indexOf(u.role)>=0; }
+function ckCanRoom(id){ if(!window.CPAuth||!CPAuth.user) return true; if(CPAuth.user.role==='admin') return true; const m=(CPAuth.ACCESS||{}).inventory||{}; return m[id]?CPAuth.can(id,'inventory'):['wh_backend','ls_backend'].indexOf(CPAuth.user.role)>=0; }
+/* ---- CHECKED ----
+   stockCount/checked/<product> = {by, at, dWh, dLs, auto?}. Several people work through the discrepancy list:
+   a product that was looked at and whose difference is real gets a tick with the person's name. The tick belongs to
+   the difference it was given for — when the numbers change afterwards it is shown as out of date.
+   A product whose difference disappears after somebody corrected it here is ticked by itself. */
+let CK_CHECKED={}, CK_OPENED={};
+const ckChkKey=r=>String(r.ck||'').replace(/[.#$\/\[\]]/g,'_')||'_';
+function ckChkOf(r){ const c=CK_CHECKED[ckChkKey(r)]; if(!c) return null; return {rec:c, ok:(+c.dWh||0)===r.dWh&&(+c.dLs||0)===r.dLs}; }
+function ckSetChecked(r,on,auto){ const ref=R.child('checked/'+ckChkKey(r)); if(!on){ delete CK_CHECKED[ckChkKey(r)]; return ref.remove(); }
+  const rec={by:WHO||'',at:Date.now(),dWh:r.dWh,dLs:r.dLs,n:r.n}; if(auto) rec.auto=true; CK_CHECKED[ckChkKey(r)]=rec; return ref.set(rec); }
+const ckWhen=t=>{ const d=new Date(t); return d.toLocaleDateString('en-US',{month:'short',day:'numeric'})+', '+d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}); };
+function ckChkCell(r){ const c=ckChkOf(r), on=!!(c&&c.ok), sg=v=>(v>0?'+':v<0?'−':'')+Math.abs(v);
+  return '<td class="ckchk" style="text-align:left;white-space:nowrap" title="'+(on?'Checked by '+esc(c.rec.by||'?')+' · '+esc(ckWhen(c.rec.at))+(c.rec.auto?' — ticked automatically: the difference was corrected':''):'Tick it after you have checked this product and the difference is real')+'"><label style="display:inline-flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" data-chk="'+esc(r.ck)+'"'+(on?' checked':'')+' style="width:20px;height:20px;accent-color:var(--accent);cursor:pointer;flex:none">'+
+    (on?'<span class="mini" style="line-height:1.25"><b style="color:var(--ok)">'+(c.rec.auto?'✓ fixed':'✓ checked')+'</b><br>'+esc(c.rec.by||'?')+' · '+esc(ckWhen(c.rec.at))+'</span>'
+       :(c?'<span class="mini" style="line-height:1.25;color:var(--warn)">changed since<br>'+esc(c.rec.by||'?')+' checked Δ '+sg(+c.rec.dWh||0)+' / '+sg(+c.rec.dLs||0)+'</span>':''))+'</label></td>'; }
+/* a line somebody opened here with a difference, and that now has none → ticked by itself, in that person's name */
+function ckAutoCheck(rows){ if(!DSOH||!R) return; for(const ck in CK_OPENED){ const r=rows.find(x=>x.ck===ck); if(!r) continue; if(r.dWh===0&&r.dLs===0&&(r.sohWh!=null||r.sohLs!=null)){ delete CK_OPENED[ck]; const c=ckChkOf(r); if(!(c&&c.ok)) ckSetChecked(r,true,true).catch(()=>{}); } } }
 function ckWatch(){ if(CK_ON||!db) return; CK_ON=true;
+  R.child('checked').on('value',s=>{ CK_CHECKED=s.val()||{}; ckSoon(); },e=>console.warn('checked',e));
   db.ref(CPH_ROOT+'/balances').on('value',s=>{ CK_BAL=s.val()||{}; ckSoon(); },e=>toast('CPH Inventory balances could not be read: '+(e.code||e.message),'err',7000));
   db.ref(CPH_ROOT+'/subs').on('value',s=>{ CK_SUBS=s.val()||{}; ckSoon(); },e=>console.warn('subs',e));
   try{ if(window.CPReserve) CPReserve.init({db,root:'packstation',me:WHO,onChange:ckSoon}); }catch(e){}
@@ -2530,7 +2555,7 @@ const ckNum=(v,cls,tip)=>'<td'+(cls?' class="'+cls+'"':'')+(tip?' title="'+esc(t
 const ckZ=n=>n?fmt(n):'<span style="color:var(--muted)">0</span>';
 function ckName(r){ return '<td style="text-align:left"><div style="display:flex;gap:10px;align-items:center"><img src="'+esc(r.img||IMG_PH)+'" loading="lazy" onerror="this.src=\''+IMG_PH+'\'" style="width:38px;height:38px;border-radius:8px;object-fit:cover;flex:none;background:var(--panel2)"><div><b>'+esc(r.n)+'</b>'+(r.k?'':' <span class="mini" title="Added to the inventory after the counting workbook was loaded. Its warehouse stock is kept on FL-006 — click the row to count it.">· not in the counting workbook · on '+CK_DESK+'</span>')+((r.type||r.brand)?'<div class="mini">'+esc([r.type,r.brand,r.series].filter(Boolean).join(' · '))+'</div>':'')+'</div></div></td>'; }
 function renderChecker(){ if(ckEditing()) return; ckWatch(); if(!DSOH&&!DSOH_ERR&&!DSOH_BUSY) refreshDSOH(false);
-  const all=ckRows().filter(r=>r.sys||r.soh||r.pp||r.lsp||r.dd||r.gm||r.k).sort((a,b)=>a.n.localeCompare(b.n)); const cnt={all:all.length,dmg:all.filter(r=>r.dmg>0).length,conf:all.filter(r=>r.conf>0).length,short:all.filter(r=>r.avail<0).length};
+  const _ar=ckRows(); ckAutoCheck(_ar); const all=_ar.filter(r=>r.sys||r.soh||r.pp||r.lsp||r.dd||r.gm||r.k).sort((a,b)=>a.n.localeCompare(b.n)); const cnt={all:all.length,dmg:all.filter(r=>r.dmg>0).length,conf:all.filter(r=>r.conf>0).length,short:all.filter(r=>r.avail<0).length};
   let list=all.filter(r=>ckMatch(r,CKF.q)); if(CKF.only==='dmg') list=list.filter(r=>r.dmg>0); else if(CKF.only==='conf') list=list.filter(r=>r.conf>0); else if(CKF.only==='short') list=list.filter(r=>r.avail<0);
   const day=DSOH?new Date(DSOH.date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}):'';
   $('#ckInfo').textContent=(DSOH?'Daily SOH · '+day+' (last filled day)':(DSOH_BUSY?'Reading Daily SOH…':'Daily SOH not available'+(DSOH_ERR?': '+DSOH_ERR:'')))+' · '+fmt(list.length)+' of '+fmt(all.length)+' products';
@@ -2550,7 +2575,8 @@ function renderChecker(){ if(ckEditing()) return; ckWatch(); if(!DSOH&&!DSOH_ERR
   ckWireTable('#ckTbl',list,8,renderChecker); window._ckList=list; }
 function ckWireTable(sel,list,cols,rer){ const by={}; list.forEach(r=>{ by[r.ck]=r; });
   $$(sel+' [data-conf]').forEach(b=>b.onclick=e=>{ e.stopPropagation(); ckShowConf(by[b.dataset.conf]); }); $$(sel+' [data-res]').forEach(b=>b.onclick=e=>{ e.stopPropagation(); ckShowRes(by[b.dataset.res]); });
-  $$(sel+' tbody tr[data-ck]').forEach(tr=>tr.onclick=()=>{ const nx=tr.nextElementSibling; if(nx&&nx.classList.contains('brkrow')){ nx.remove(); CK_OPEN=null; OPEN_EDIT=null; return; } $$(sel+' .brkrow').forEach(x=>x.remove()); CK_OPEN=tr.dataset.ck; ckMount(tr,by[tr.dataset.ck],cols,rer); });
+  $$(sel+' tbody tr[data-ck]').forEach(tr=>tr.onclick=()=>{ const nx=tr.nextElementSibling; if(nx&&nx.classList.contains('brkrow')){ nx.remove(); CK_OPEN=null; OPEN_EDIT=null; return; } $$(sel+' .brkrow').forEach(x=>x.remove()); CK_OPEN=tr.dataset.ck; const o=by[tr.dataset.ck]; if(o&&(o.dWh!==0||o.dLs!==0)) CK_OPENED[o.ck]=true; ckMount(tr,o,cols,rer); });
+  $$(sel+' [data-chk]').forEach(c=>{ c.closest('td').onclick=e=>e.stopPropagation(); c.onchange=()=>{ const r=by[c.dataset.chk]; if(!r) return; if(c.checked) delete CK_OPENED[r.ck]; ckSetChecked(r,c.checked).then(()=>rer&&rer()).catch(err=>{ toast('Not saved: '+((err&&err.code)||(err&&err.message)||err),'err',6000); rer&&rer(); }); }; });
   if(CK_OPEN&&by[CK_OPEN]){ const tr=document.querySelector(sel+' tbody tr[data-ck="'+CSS.escape(CK_OPEN)+'"]'); if(tr) ckMount(tr,by[CK_OPEN],cols,rer); } }
 function ckShowConf(r){ if(!r||!r.k) return; const vars=varsOf(r.k), lab={}; vars.forEach(v=>{ lab[v.key]=v.label; }); const tot={}, rows=[]; let none=0;
   whereIs(r.k).filter(x=>!isStore(x.L)).forEach(x=>{ const v=x.v, cv=v.cv||{}; const sp=Object.keys(cv).reduce((a,y)=>a+(+cv[y]||0),0); if(!(v.c>0)&&!sp) return; for(const y in cv){ const n=+cv[y]||0; if(n>0) tot[y]=(tot[y]||0)+n; } const un=Math.max(0,(v.c||0)-sp); none+=un;
@@ -2587,7 +2613,7 @@ function ckWireLoose(root,r,rer){ root.querySelectorAll('.ckloose .ierow').forEa
 function ckDefaultKey(r){ const c=(CAT.items||[]).filter(p=>clean(p.name)===r.ck); const p=c.find(x=>norm(x.variation)==='default')||c[0]; return norm(p?p.name:r.n)+'||'+norm(p?(p.variation||'Default'):'Default'); }
 function ckRoomsHTML(r){ let h='<div class="ckrooms ied"><div class="mini" style="font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-top:6px">🗄 Rooms · CPH Inventory</div><div class="ckgrid">';
   CK_ROOMS.forEach(([id,label])=>{ const L=r.rm.locs[id]||{q:0,keys:{},subs:[]}; let keys=Object.keys(L.keys); if(!keys.length) keys=[ckFb(ckDefaultKey(r))];
-    h+='<div class="ierow" data-room="'+id+'"><div class="iel">'+esc(label)+'<small>'+fmt(L.q)+' u</small></div><div class="ief">'+keys.map(fk=>{ const v=+L.keys[fk]||0, va=String(fk).split('||')[1]||''; return '<label>'+esc(va&&va!=='default'?va:'Units')+'<input inputmode="numeric" data-fk="'+esc(fk)+'" value="'+v+'" data-init="'+v+'"></label>'; }).join('')+
+    h+='<div class="ierow" data-room="'+id+'"><div class="iel">'+esc(label)+'<small>'+fmt(L.q)+' u</small></div><div class="ief">'+keys.map(fk=>{ const v=+L.keys[fk]||0, va=String(fk).split('||')[1]||''; return '<label>'+esc(va&&va!=='default'?va:'Units')+'<input inputmode="numeric" data-fk="'+esc(fk)+'" value="'+v+'" data-init="'+v+'"'+(ckCanRoom(id)?'':' disabled title="Your role cannot correct this room"')+'></label>'; }).join('')+(ckCanRoom(id)?'':'<span class="mini">read only for your role</span>')+
       (L.subs.length?'<span class="mini">+ '+L.subs.map(s=>esc(s.name)+' '+fmt(s.q)).join(' · ')+' (sub-locations — corrected in CPH Inventory)</span>':'')+'</div><div class="ieb"><button class="btn sm primary" data-rsave disabled>Save</button></div></div>'; });
   h+='</div>'; if(r.gm) h+='<div class="mini">🎲 Inside open games: <b>'+fmt(r.gm)+'</b> — '+r.rm.gameList.map(g=>esc(g.name)+' '+fmt(g.q)).join(' · ')+'. Changed inside the game in CPH Inventory.</div>';
   return h+'<div class="mini">A room is corrected like “Correct the stock” in CPH Inventory: the change is written to its history as a correction.</div></div>'; }
@@ -2599,7 +2625,7 @@ function ckWireRooms(root,r,rer){ root.querySelectorAll('.ckrooms .ierow').forEa
         if(n){ beep('ok'); toast(ckRoomName(room)+' corrected · '+r.n,'ok',2200); } }catch(err){ toast('Not saved: '+(err.code||err.message||err),'err',6000); }
       document.activeElement&&document.activeElement.blur(); rer(); }; }); }
 /* the same record CPH INVENTORY writes for “Correct the stock”: a ledger line of kind 'adjust' + the balance */
-async function ckAdjustRoom(room,fk,name,oldV,newV){ const cur=+((CK_BAL[room]||{})[fk])||0; const diff=newV-cur; if(!diff) return; const ts=Date.now(), d=new Date(ts), pad=n=>String(n).padStart(2,'0');
+async function ckAdjustRoom(room,fk,name,oldV,newV){ if(!ckCanRoom(room)) throw new Error('your role cannot correct '+ckRoomName(room)); const cur=+((CK_BAL[room]||{})[fk])||0; const diff=newV-cur; if(!diff) return; const ts=Date.now(), d=new Date(ts), pad=n=>String(n).padStart(2,'0');
   const rec={ts,day:d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()),item:fk,name,qty:Math.abs(diff),kind:'adjust',by:WHO,note:'Inventory Checker — count correction · '+ckRoomName(room)+' '+cur+' → '+newV,src:'checker',at:ts}; if(diff<0) rec.from=room; else rec.to=room;
   await db.ref(CPH_ROOT+'/ledger').push(rec); await db.ref(CPH_ROOT+'/balances/'+room+'/'+fk).transaction(c=>{ const v=(+c||0)+diff; return v===0?null:v; });
   (CK_BAL[room]=CK_BAL[room]||{})[fk]=newV; if(!newV) delete CK_BAL[room][fk];
@@ -2608,26 +2634,28 @@ async function ckAdjustRoom(room,fk,name,oldV,newV){ const cur=+((CK_BAL[room]||
 function renderDisc(){ if(ckEditing()) return; ckWatch(); if(!DSOH&&!DSOH_ERR&&!DSOH_BUSY) refreshDSOH(false);
   const sc=CKF.scope, dOf=r=>sc==='wh'?r.dWh:sc==='ls'?r.dLs:(r.dWh||r.dLs?(Math.abs(r.dWh)+Math.abs(r.dLs)):0), has=r=>sc==='wh'?r.dWh!==0:sc==='ls'?r.dLs!==0:(r.dWh!==0||r.dLs!==0);
   const all=ckRows().filter(r=>r.sys||r.gm||r.soh||r.k); const nd={wh:all.filter(r=>r.dWh!==0).length,ls:all.filter(r=>r.dLs!==0).length,all:all.filter(r=>r.dWh!==0||r.dLs!==0).length};
-  let list=all.filter(r=>ckMatch(r,CKF.dq)); if(CKF.diff) list=list.filter(has); list.sort(CKF.sort==='diff'?((a,b)=>Math.abs(dOf(b))-Math.abs(dOf(a))||a.n.localeCompare(b.n)):((a,b)=>a.n.localeCompare(b.n)));
+  ckAutoCheck(all); const isChk=r=>{ const c=ckChkOf(r); return !!(c&&c.ok); };
+  let list=all.filter(r=>ckMatch(r,CKF.dq)); if(CKF.diff) list=list.filter(has); const nChk=list.filter(isChk).length, nAll=list.length; if(CKF.chk==='no') list=list.filter(r=>!isChk(r)); else if(CKF.chk==='yes') list=list.filter(isChk); list.sort(CKF.sort==='diff'?((a,b)=>Math.abs(dOf(b))-Math.abs(dOf(a))||a.n.localeCompare(b.n)):((a,b)=>a.n.localeCompare(b.n)));
   const day=DSOH?new Date(DSOH.date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}):'';
-  $('#dkInfo').textContent=(DSOH?'Daily SOH · '+day+' (last filled day)':(DSOH_BUSY?'Reading Daily SOH…':'Daily SOH not available'+(DSOH_ERR?': '+DSOH_ERR:'')))+' · '+fmt(list.length)+' line(s)';
+  $('#dkInfo').textContent=(DSOH?'Daily SOH · '+day+' (last filled day)':(DSOH_BUSY?'Reading Daily SOH…':'Daily SOH not available'+(DSOH_ERR?': '+DSOH_ERR:'')))+' · '+fmt(list.length)+' line(s) · '+fmt(nChk)+' of '+fmt(nAll)+' checked';
+  { let c=$('#dkChk'); if(!c){ c=document.createElement('div'); c.className='seg'; c.id='dkChk'; $('#dkSort').after(c); } c.innerHTML=[['all','All'],['no','Not checked · '+fmt(nAll-nChk)],['yes','Checked · '+fmt(nChk)]].map(([k,l])=>'<button data-c="'+k+'" class="'+((CKF.chk||'all')===k?'on':'')+'">'+l+'</button>').join(''); $$('#dkChk [data-c]').forEach(b=>b.onclick=()=>{ CKF.chk=b.dataset.c; CKF.lim=300; renderDisc(); }); }
   $('#dkScope').innerHTML=[['wh','🏭 Warehouse only'],['ls','🗄 LS only'],['all','All together']].map(([k,l])=>'<button data-s="'+k+'" class="'+(sc===k?'on':'')+'">'+l+' · '+nd[k]+'</button>').join(''); $$('#dkScope [data-s]').forEach(b=>b.onclick=()=>{ CKF.scope=b.dataset.s; CKF.lim=300; renderDisc(); });
   $('#dkShow').innerHTML='<button data-d="1" class="'+(CKF.diff?'on':'')+'">Only discrepancies</button><button data-d="0" class="'+(CKF.diff?'':'on')+'">All products</button>'; $$('#dkShow [data-d]').forEach(b=>b.onclick=()=>{ CKF.diff=b.dataset.d==='1'; CKF.lim=300; renderDisc(); });
   $('#dkSort').innerHTML='<button data-o="name" class="'+(CKF.sort==='name'?'on':'')+'">A → Z</button><button data-o="diff" class="'+(CKF.sort==='diff'?'on':'')+'">Biggest first</button>'; $$('#dkSort [data-o]').forEach(b=>b.onclick=()=>{ CKF.sort=b.dataset.o; renderDisc(); });
   $('#dkFilters').innerHTML=ckFiltersHTML(all); ckWireFilters($('#dkFilters'),renderDisc);
-  const W=sc!=='ls', L=sc!=='wh', cols=1+(W?3:0)+(L?3:0)+(W&&L?1:0);
-  let h='<thead><tr><th style="text-align:left">Product</th>'+(W?'<th class="grp" title="Counted on the warehouse shelves − damaged − to pack in Pick &amp; Pack">WH · system</th><th title="WH EOD SOH">WH · Daily SOH</th><th title="system − Daily SOH">Δ WH</th>':'')+(L?'<th class="grp" title="The rooms of CPH INVENTORY + the units inside open games">LS · system</th><th title="LS EOD SOH">LS · Daily SOH</th><th title="system − Daily SOH">Δ LS</th>':'')+(W&&L?'<th class="grp" title="Δ WH + Δ LS — when it is 0 the units are only in the wrong place">Δ total</th>':'')+'</tr></thead><tbody>';
+  const W=sc!=='ls', L=sc!=='wh', cols=2+(W?4:0)+(L?3:0)+(W&&L?1:0);
+  let h='<thead><tr><th style="text-align:left;width:150px" title="Tick a product after you have checked it and the difference is real. A product whose difference was corrected here is ticked by itself.">Checked</th><th style="text-align:left">Product</th>'+(W?'<th class="grp" title="Everything counted on the warehouse shelves, damaged units included">WH · system</th><th title="Damaged units on the warehouse shelves. They are in the system count but not in Daily SOH, so they are taken off before comparing">Damaged</th><th title="WH EOD SOH — damaged units are not in it">WH · Daily SOH</th><th title="system − damaged − to pack (Pick &amp; Pack) − Daily SOH">Δ WH</th>':'')+(L?'<th class="grp" title="The rooms of CPH INVENTORY + the units inside open games">LS · system</th><th title="LS EOD SOH">LS · Daily SOH</th><th title="system − Daily SOH">Δ LS</th>':'')+(W&&L?'<th class="grp" title="Δ WH + Δ LS — when it is 0 the units are only in the wrong place">Δ total</th>':'')+'</tr></thead><tbody>';
   if(!list.length) h+='<tr><td colspan="'+cols+'" style="text-align:center;color:var(--muted);padding:30px">'+(CKF.diff?'No discrepancies — the system and Daily SOH agree.':'Nothing here.')+'</td></tr>';
   const sg=v=>v===0?'<span style="color:var(--ok)">0</span>':(v>0?'+':'−')+fmt(Math.abs(v)), dc=v=>v===0?'cok':'cdiff';
-  list.slice(0,CKF.lim).forEach(r=>{ h+='<tr data-ck="'+esc(r.ck)+'">'+ckName(r)+
-      (W?ckNum('<b>'+fmt(r.whSys)+'</b>'+((r.dmg||r.pp)?'<div class="mini">'+fmt(r.wh)+(r.dmg?' − '+fmt(r.dmg)+' dmg':'')+(r.pp?' − '+fmt(r.pp)+' to pack':'')+'</div>':''),'grp')+ckNum(r.sohWh==null?'—':fmt(r.sohWh))+ckNum(sg(r.dWh),dc(r.dWh)):'')+
+  list.slice(0,CKF.lim).forEach(r=>{ h+='<tr data-ck="'+esc(r.ck)+'"'+(isChk(r)?' class="ckdone"':'')+'>'+ckChkCell(r)+ckName(r)+
+      (W?ckNum('<b>'+fmt(r.wh)+'</b>'+(r.pp?'<div class="mini">− '+fmt(r.pp)+' to pack</div>':''),'grp')+ckNum(r.dmg?'<span style="color:var(--warn);font-weight:700">'+fmt(r.dmg)+'</span>':'<span style="color:var(--faint)">0</span>')+ckNum(r.sohWh==null?'—':fmt(r.sohWh))+ckNum(sg(r.dWh),dc(r.dWh),'WH system '+r.wh+' − damaged '+r.dmg+(r.pp?' − to pack '+r.pp:'')+' = '+r.whSys+(r.sohWh==null?' · not in Daily SOH':' · Daily SOH '+r.sohWh+' → Δ '+r.dWh)):'')+
       (L?ckNum('<b>'+fmt(r.lsSys)+'</b>'+(r.gm?'<div class="mini">rooms '+fmt(r.rooms)+' + games '+fmt(r.gm)+'</div>':''),'grp',Object.keys(r.rm.locs).map(l=>ckRoomName(l)+' '+r.rm.locs[l].q).join(' · '))+ckNum(r.sohLs==null?'—':fmt(r.sohLs))+ckNum(sg(r.dLs),dc(r.dLs)):'')+
       (W&&L?ckNum(sg(r.dAll),'grp '+(r.dAll===0?(r.dWh?'cexp':'cok'):'cdiff'),r.dAll===0&&r.dWh?'The total agrees — the units are in the other place':''):'')+'</tr>'; });
   if(list.length>CKF.lim) h+='<tr class="ckmore"><td colspan="'+cols+'" style="text-align:center;padding:14px"><button class="btn sm" id="dkMore">Show more · '+fmt(list.length-CKF.lim)+' hidden</button></td></tr>';
   $('#dkTbl').innerHTML=h+'</tbody>'; const mb=$('#dkMore'); if(mb) mb.onclick=e=>{ e.stopPropagation(); CKF.lim+=300; renderDisc(); };
   ckWireTable('#dkTbl',list,cols,renderDisc); window._dkList=list; }
-function ckCsv(which){ const rows=(which==='disc'?window._dkList:window._ckList)||[]; const out=which==='disc'?[['Product','Type','Brand','Series','WH counted','Damaged','To pack (Pick & Pack)','WH system','WH Daily SOH','Diff WH','Rooms','In games','LS system','LS Daily SOH','Diff LS','Diff total']]:[['Product','Type','Brand','Series','In system','Warehouse','Rooms','Daily SOH','To pack · Pick & Pack','To pack · Live Stream','Held for DollDrop','In games','Damaged','Confirmed','Available']];
-  rows.forEach(r=>out.push(which==='disc'?[r.n,r.type,r.brand,r.series,r.wh,r.dmg,r.pp,r.whSys,r.sohWh==null?'':r.sohWh,r.dWh,r.rooms,r.gm,r.lsSys,r.sohLs==null?'':r.sohLs,r.dLs,r.dAll]:[r.n,r.type,r.brand,r.series,r.sys,r.wh,r.rooms,r.soh==null?'':r.soh,r.pp,r.lsp,r.dd,r.gm,r.dmg,r.conf,r.avail]));
+function ckCsv(which){ const rows=(which==='disc'?window._dkList:window._ckList)||[]; const out=which==='disc'?[['Product','Type','Brand','Series','WH system (counted)','Damaged','To pack (Pick & Pack)','WH system − damaged − to pack','WH Daily SOH','Diff WH','Rooms','In games','LS system','LS Daily SOH','Diff LS','Diff total','Checked by','Checked at','Checked how']]:[['Product','Type','Brand','Series','In system','Warehouse','Rooms','Daily SOH','To pack · Pick & Pack','To pack · Live Stream','Held for DollDrop','In games','Damaged','Confirmed','Available']];
+  rows.forEach(r=>out.push(which==='disc'?[r.n,r.type,r.brand,r.series,r.wh,r.dmg,r.pp,r.whSys,r.sohWh==null?'':r.sohWh,r.dWh,r.rooms,r.gm,r.lsSys,r.sohLs==null?'':r.sohLs,r.dLs,r.dAll].concat((c=>c&&c.ok?[c.rec.by||'',ckWhen(c.rec.at),c.rec.auto?'fixed (auto)':'checked']:['','',c?'changed since the check':''])(ckChkOf(r))):[r.n,r.type,r.brand,r.series,r.sys,r.wh,r.rooms,r.soh==null?'':r.soh,r.pp,r.lsp,r.dd,r.gm,r.dmg,r.conf,r.avail]));
   const csv=out.map(r=>r.map(c=>{ const s=String(c==null?'':c); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }).join(',')).join('\n'); const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob(['﻿'+csv],{type:'text/csv'})); a.download=(which==='disc'?'discrepancy checker ':'inventory checker ')+new Date().toISOString().slice(0,10)+'.csv'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000); }
 function ckBoot(){ $('#ckQ').addEventListener('input',e=>{ CKF.q=e.target.value; CKF.lim=300; renderChecker(); }); $('#dkQ').addEventListener('input',e=>{ CKF.dq=e.target.value; CKF.lim=300; renderDisc(); });
   $('#ckClear').onclick=()=>{ CKF.q='';CKF.type='';CKF.brand='';CKF.series='';CKF.only='all'; $('#ckQ').value=''; renderChecker(); }; $('#dkClear').onclick=()=>{ CKF.dq='';CKF.type='';CKF.brand='';CKF.series=''; $('#dkQ').value=''; renderDisc(); };
@@ -2704,7 +2732,7 @@ loadMirror();
 applyStationLogo();
 showOnly('load');
 cpaStart('inventory','Inventory','header',u=>{
-  if(CHK_MODE&&u.role!=='admin'){ document.querySelectorAll('body > *').forEach(e=>{ if(e.tagName!=='SCRIPT') e.style.display='none'; }); const d=document.createElement('div'); d.style.cssText='max-width:520px;margin:60px auto;font-family:Inter,system-ui,sans-serif'; document.body.appendChild(d); CPAuth.denied(d,'Inventory Checker (admins)'); return; }
+  if(CHK_MODE&&!ckCanOpen(u)){ document.querySelectorAll('body > *').forEach(e=>{ if(e.tagName!=='SCRIPT') e.style.display='none'; }); const d=document.createElement('div'); d.style.cssText='max-width:520px;margin:60px auto;font-family:Inter,system-ui,sans-serif'; document.body.appendChild(d); CPAuth.denied(d,'Inventory Checker'); return; }
   try{ ckBoot(); hkBoot(); }catch(e){ console.warn(e); }
   connectDB();
   loadCatalog();
