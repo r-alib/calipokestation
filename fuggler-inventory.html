@@ -835,7 +835,7 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
    The Station main page opens this page in the background at those times (?bg=1) so the
    published copy stays fresh even when nobody has Fuggler Inventory open.
    ============================================================ */
-const BUILD='2026-12-10c · ⚙ What is shown: brands, types, series, single products · switch for the damaged units';
+const BUILD='2026-12-29a · ⚙ What is shown: brands, types, series, single products · switch for the damaged units';
 const INVENTORY_SHEET_ID='13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw';
 const DSOH_SHEET_ID='1keeoQrnw2jemRXxLq8iEp4UixyqvUdV4QrBFc7Mp5bE';
 const DB_URL='https://calipoke-packstation-default-rtdb.firebaseio.com';
@@ -937,7 +937,7 @@ async function loadCosts(){ let j=null; try{ j=(await CPAuth.db.ref(COST_PATH).o
 async function buildSnap(prev){
   const [cat,soh,conf]=await Promise.all([loadCatalog(),loadDailySOH(),loadConfirmed().catch(e=>{ console.warn('confirmed',e); return null; })]);
   /* units held for the games of the DollDrop Surprise Set room (CPH INVENTORY) — still in the warehouse, already promised */
-  const heldMap={}; try{ const H=(await CPAuth.db.ref('packstation/whSurprise/dd/hold').once('value')).val()||{}; for(const g in H){ const it=(H[g]&&H[g].items)||{}; for(const x in it){ const e=it[x]; if(e&&e.n&&+e.q>0){ const hk=clean(e.n); heldMap[hk]=(heldMap[hk]||0)+(+e.q); } } } }catch(e){ console.warn('holds',e); }
+  const heldMap={}; try{ const H=Object.assign({},(await CPAuth.db.ref('packstation/whSurprise/dd/hold').once('value')).val()||{},(await CPAuth.db.ref('packstation/whSurprise/gg/hold').once('value').catch(()=>({val:()=>null}))).val()||{}); for(const g in H){ const it=(H[g]&&H[g].items)||{}; for(const x in it){ const e=it[x]; if(e&&e.n&&+e.q>0){ const hk=clean(e.n); heldMap[hk]=(heldMap[hk]||0)+(+e.q); } } } }catch(e){ console.warn('holds',e); }
   /* avg cost: admins read the cost table; everyone else keeps what the last admin build published */
   let costMap=null, costAt=0;
   try{ const c=await loadCosts(); costMap=c.map; costAt=c.at; }catch(e){ if(prev&&prev.items){ costMap={}; prev.items.forEach(it=>{ if(it.cost!=null) costMap[norm(it.n)]=it.cost; }); costAt=prev.costAt||0; } }
