@@ -14,6 +14,7 @@
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-database-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.6.1/firebase-auth-compat.js"></script>
 <script src="https://r-alib.github.io/calipoke-admin/calipoke-auth.js"></script>
+<script src="reserve.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <style>
@@ -455,6 +456,9 @@ td.num,th.num{text-align:right; font-family:var(--mono)}
 .chip.stock.dmg{color:var(--err); border-color:#4a2128}
 .chip.stock.dmg.low{color:var(--warn); border-color:#473a1c}
 .pkstock.dmg{color:var(--err); border-color:#4a2128}
+.pkstock.held{cursor:pointer} .pkstock.held:hover{border-color:var(--warn)}
+.fgres{position:fixed;inset:0;z-index:9000;background:rgba(0,0,0,.6);display:grid;place-items:center;padding:16px} .fgres .box{background:var(--panel,#161A21);color:var(--ink,#E6EAF0);border:1px solid var(--border,#2C3543);border-radius:14px;padding:18px 20px;max-width:480px;width:100%;max-height:86vh;overflow:auto} .fgres h3{margin:0 0 4px;font-size:17px} .fgres .m{color:var(--muted,#8A94A3);font-size:12.5px} .fgres .r{display:flex;gap:10px;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid var(--border,#262D38)} .fgres .r b{font-family:var(--mono,monospace);font-size:15px} .fgres .r.sub{padding-left:16px} .fgres button{margin-top:14px;padding:9px 18px;border-radius:9px;border:1px solid var(--border,#2C3543);background:transparent;color:inherit;font-weight:600;cursor:pointer}
+.pkstock.avail{color:var(--ok,#4fd18b); border-color:#1f4a35; font-weight:700} .pkstock.avail.zero{color:var(--err); border-color:#4a2128}
 .pkstock.split{color:var(--ink)} .pkstock.split small{color:var(--muted); font-size:12px; margin-left:4px}
 .shiftchip.todo{border-color:var(--warn); color:var(--warn)}
 .shiftchip.frozen{border-color:var(--info); color:var(--info); cursor:default}
@@ -835,7 +839,7 @@ th .sarrow{opacity:.55; font-size:10px; margin-left:3px}
    The Station main page opens this page in the background at those times (?bg=1) so the
    published copy stays fresh even when nobody has Fuggler Inventory open.
    ============================================================ */
-const BUILD='2026-12-29a · ⚙ What is shown: brands, types, series, single products · switch for the damaged units';
+const BUILD='2026-12-30a · ⚙ What is shown: brands, types, series, single products · switch for the damaged units';
 const INVENTORY_SHEET_ID='13vYpuca93GKyRDcQJA3R6DFoP-MrAm_idEnBNgpKpTw';
 const DSOH_SHEET_ID='1keeoQrnw2jemRXxLq8iEp4UixyqvUdV4QrBFc7Mp5bE';
 const DB_URL='https://calipoke-packstation-default-rtdb.firebaseio.com';
@@ -933,11 +937,30 @@ async function loadConfirmed(){ const db=CPAuth.db; const [cs,bs]=await Promise.
 async function loadCosts(){ let j=null; try{ j=(await CPAuth.db.ref(COST_PATH).once('value')).val(); }catch(e){ j=null; } if(!j||!j.rows) j=(await CPAuth.db.ref(COST_PATH_OLD).once('value')).val(); if(!j||!j.rows) throw new Error('no cost table'); const rows=Array.isArray(j.rows)?j.rows.filter(Boolean):Object.values(j.rows); const m={};
   rows.forEach(r=>{ const k=norm(r.item_name), c=Number(r.new_avg_cost); if(!k||r.new_avg_cost==null||r.new_avg_cost===''||!isFinite(c)||k in m) return; m[k]=Math.round(c*100)/100; }); return {map:m,at:j.at||Date.now()}; }
 
+/* 🔒 held for games → which games hold the units, and how many units are still to be packed */
+function showHeld(name){ const it=SNAP&&(SNAP.items||[]).find(x=>x.n===name); if(!it) return; const old=document.querySelector('.fgres'); if(old) old.remove();
+  const usD=d=>{ const p=String(d||'').split('-'); return p.length===3?p[1]+'/'+p[2]+'/'+p[0]:String(d||''); }, room=g=>g.r==='gg'?'🛍️ Goody Gallery':(g.m==='cn'?'🐼 DollDrop CHINA':'🧸 DollDrop US');
+  const L=it.heldBy||[], av=it.q==null?null:Math.max(0,it.q-(it.held||0)); const bg=document.createElement('div'); bg.className='fgres';
+  bg.innerHTML='<div class="box"><h3>🔒 Reserve · '+esc(it.n)+'</h3><div class="m">Units that are still in the warehouse but already promised.</div>'+
+    '<div class="r"><span>🔒 Held for games<div class="m">'+(L.length?L.length+' game(s)':'')+'</div></span><b>'+fmtN(it.held||0)+'</b></div>'+
+    (L.length?L.map(g=>'<div class="r sub"><span>'+esc(g.g)+'<div class="m">'+esc(usD(g.d))+' · '+room(g)+'</div></span><b>'+fmtN(g.q)+'</b></div>').join(''):'<div class="r sub"><span class="m">The list of games is not in this copy yet — press ⟳ to update.</span></div>')+
+    '<div class="r"><span>📦 To be packed<div class="m">orders that are not packed yet · these units are already taken off Daily SOH</div></span><b>'+(it.pack==null?'—':fmtN(it.pack))+'</b></div>'+
+    (it.pack==null?'<div class="r sub"><span class="m">Not in this copy yet — press ⟳ to update.</span></div>':'')+
+    (av!=null?'<div class="r"><span><b style="font-family:inherit">Available</b><div class="m">Daily SOH '+fmtN(it.q)+' − held for games '+fmtN(it.held||0)+'</div></span><b>'+fmtN(av)+'</b></div>':'')+
+    '<button type="button">Close</button></div>';
+  bg.addEventListener('click',e=>{ if(e.target===bg||e.target.tagName==='BUTTON') bg.remove(); }); document.body.appendChild(bg); }
+
 /* ---------------- build (signed-in) ---------------- */
 async function buildSnap(prev){
   const [cat,soh,conf]=await Promise.all([loadCatalog(),loadDailySOH(),loadConfirmed().catch(e=>{ console.warn('confirmed',e); return null; })]);
   /* units held for the games of the DollDrop Surprise Set room (CPH INVENTORY) — still in the warehouse, already promised */
-  const heldMap={}; try{ const H=Object.assign({},(await CPAuth.db.ref('packstation/whSurprise/dd/hold').once('value')).val()||{},(await CPAuth.db.ref('packstation/whSurprise/gg/hold').once('value').catch(()=>({val:()=>null}))).val()||{}); for(const g in H){ const it=(H[g]&&H[g].items)||{}; for(const x in it){ const e=it[x]; if(e&&e.n&&+e.q>0){ const hk=clean(e.n); heldMap[hk]=(heldMap[hk]||0)+(+e.q); } } } }catch(e){ console.warn('holds',e); }
+  const heldMap={}, heldBy={};
+  for(const rm of ['dd','gg']){ try{ const H=(await CPAuth.db.ref('packstation/whSurprise/'+rm+'/hold').once('value')).val()||{};
+      for(const g in H){ const h=H[g]||{}, it=h.items||{}, per={}; for(const x in it){ const e=it[x]; if(e&&e.n&&+e.q>0){ const hk=clean(e.n); per[hk]=(per[hk]||0)+(+e.q); } }
+        for(const hk in per){ heldMap[hk]=(heldMap[hk]||0)+per[hk]; (heldBy[hk]||(heldBy[hk]=[])).push({g:h.name||'game',d:h.date||'',r:rm,m:h.market||'',q:per[hk]}); } } }catch(e){ console.warn('holds '+rm,e); } }
+  for(const hk in heldBy) heldBy[hk].sort((x,y)=>String(x.d).localeCompare(String(y.d))||String(x.g).localeCompare(String(y.g)));
+  /* to be packed = orders that are not packed yet (reserve.js: Pick & Pack shifts of the last 72 h) */
+  let packMap=null; try{ if(window.CPReserve){ CPReserve.init({db:CPAuth.db,root:'packstation',me:(CPAuth.user&&CPAuth.user.name)||''}); await CPReserve.refresh(); for(let i=0;i<40&&!CPReserve.pack.at;i++) await new Promise(r=>setTimeout(r,250)); if(CPReserve.pack.at) packMap=CPReserve.pack.p||{}; } }catch(e){ console.warn('to be packed',e); }
   /* avg cost: admins read the cost table; everyone else keeps what the last admin build published */
   let costMap=null, costAt=0;
   try{ const c=await loadCosts(); costMap=c.map; costAt=c.at; }catch(e){ if(prev&&prev.items){ costMap={}; prev.items.forEach(it=>{ if(it.cost!=null) costMap[norm(it.n)]=it.cost; }); costAt=prev.costAt||0; } }
@@ -952,7 +975,7 @@ async function buildSnap(prev){
     cl.sort((a,b)=>String(a.v).localeCompare(String(b.v),undefined,{numeric:true}));
     const bc=[...new Set(rows.flatMap(r=>barcodesOf(r.barcode)))];
     const q=(k in soh.items)?soh.items[k]:null;
-    items.push({n:head.name,img:head.image||anyImg,brand:head.brand||(rows.find(r=>r.brand)||{}).brand||'',type:head.type||(rows.find(r=>r.type)||{}).type||'',series:head.series||(rows.find(r=>r.series)||{}).series||'',bc,q,cost:costMap&&costMap[k]!=null?costMap[k]:null,conf:cl,held:heldMap[clean(head.name)]||0,dmg:(SHOW&&SHOW.damaged&&conf)?(DMG.get(clean(head.name))||0):0}); }
+    items.push({n:head.name,img:head.image||anyImg,brand:head.brand||(rows.find(r=>r.brand)||{}).brand||'',type:head.type||(rows.find(r=>r.type)||{}).type||'',series:head.series||(rows.find(r=>r.series)||{}).series||'',bc,q,cost:costMap&&costMap[k]!=null?costMap[k]:null,conf:cl,held:heldMap[clean(head.name)]||0,heldBy:heldBy[clean(head.name)]||[],pack:packMap?(packMap[clean(head.name)]||0):null,dmg:(SHOW&&SHOW.damaged&&conf)?(DMG.get(clean(head.name))||0):0}); }
   items.sort((a,b)=>a.n.localeCompare(b.n));
   const seen=new Set(); const pending=cat.pending.filter(p=>{ const k=norm(p.name); if(seen.has(k)) return false; seen.add(k); return true; }).map(p=>({n:p.name,img:/^https?:/i.test(p.image)?p.image:''}));
   return {v:1,at:Date.now(),by:(CPAuth.user&&CPAuth.user.name)||'',showDmg:!!(SHOW&&SHOW.damaged),soh:{date:soh.date,tab:soh.tab},costAt,confOk:!!conf,items,pending}; }
@@ -999,9 +1022,10 @@ function render(){ paintHead(); $$('#fgTabs button').forEach(b=>b.classList.togg
     else { let h='<div class="pklist" style="margin-top:14px">';
       for(const [it] of hits){ const cs=(it.conf||[]).reduce((a,c)=>a+(+c.q||0),0); const main=it.q==null?null:it.q-cs;
         let chips=it.q==null?'<span class="pkstock" title="This product is not in the latest day of Daily SOH">qty —</span>':'<span class="pkstock qty '+(main<=0?'zero':'')+'" title="Daily SOH '+fmtN(it.q)+(cs?' − confirmed '+fmtN(cs):'')+'">qty '+fmtN(Math.max(0,main))+'</span>';
+        if(it.q!=null){ const av=Math.max(0,it.q-(it.held||0)); chips='<span class="pkstock avail '+(av<=0?'zero':'')+'" title="What can still be sold or planned: Daily SOH '+fmtN(it.q)+(it.held>0?' − held for games '+fmtN(it.held):'')+' = '+fmtN(av)+(cs?'. Counts the whole product: qty '+fmtN(Math.max(0,main))+' + confirmed '+fmtN(cs):'')+'">available '+fmtN(av)+'</span>'+chips; }
         if(cs>0) chips+='<span class="pkstock conf" title="Confirmed units of the variations listed below — from the inventory count">✓ confirmed '+fmtN(cs)+'</span>';
         if(it.dmg>0) chips+='<span class="pkstock dmg" title="Damaged units on the warehouse shelves — from the inventory count">✖ damaged '+fmtN(it.dmg)+'</span>';
-        if(it.held>0) chips+='<span class="pkstock low" title="Set aside for the games of the DollDrop Surprise Set room — these units are part of qty, but they are already promised to a stream">🔒 held for games '+fmtN(it.held)+'</span>';
+        if(it.held>0) chips+='<span class="pkstock low held" role="button" tabindex="0" data-held="'+esc(it.n)+'" title="Set aside for the games of the DollDrop Surprise Set and Goody Gallery rooms — these units are part of qty, but they are already promised to a stream. Click to see the games">🔒 held for games '+fmtN(it.held)+' ›</span>';
         if(it.cost!=null) chips+='<span class="pkstock cost" title="Average cost per unit">avg cost '+money(it.cost)+'</span>';
         if((it.bc||[]).length) chips+='<span class="pkstock">⌗ '+esc(it.bc.join(' · '))+'</span>';
         if(main!=null&&main<0) chips+='<span class="pkstock low" title="More units are confirmed in the system than Daily SOH shows for the product">⚠ confirmed is above Daily SOH by '+fmtN(-main)+'</span>';
@@ -1009,7 +1033,7 @@ function render(){ paintHead(); $$('#fgTabs button').forEach(b=>b.classList.togg
         let tags=''; if(it.brand) tags+='<span class="gtag brand">'+esc(it.brand)+'</span>'; if(it.series) tags+='<span class="gtag series">'+esc(it.series)+'</span>';
         h+='<div class="pkitem">'+im(it.img,it.n)+'<div style="min-width:0"><div class="pkname"><span class="cpy" data-copy="'+esc(it.n)+'" title="Click to copy the name">'+esc(it.n)+'</span></div><div class="pkmeta">'+chips+'</div>'+vars+(tags?'<div class="gtags">'+tags+'</div>':'')+'</div></div>'; }
       area.innerHTML=h+'</div>'; }
-    note.innerHTML='<b>qty</b> — Total EOD SOH of the latest day in Daily SOH'+(SNAP.soh&&SNAP.soh.date?' ('+esc(SNAP.soh.date)+')':'')+', minus the confirmed units. <b>Confirmed</b> — units counted in the system by variation. <b>🔒 held for games</b> — part of qty that is already set aside for a DollDrop stream.'+(SNAP.showDmg?' <b>✖ damaged</b> — damaged units on the warehouse shelves, from the inventory count.':'')+(SNAP.confOk===false?' <span style="color:var(--warn)">The confirmed units could not be read this time.</span>':'')+(SNAP.costAt?' Avg cost as of '+esc(fmtWhen(SNAP.costAt))+'.':'');
+    note.innerHTML='<b>available</b> — Daily SOH minus the units held for games: what can still be sold or planned. <b>qty</b> — Total EOD SOH of the latest day in Daily SOH'+(SNAP.soh&&SNAP.soh.date?' ('+esc(SNAP.soh.date)+')':'')+', minus the confirmed units. <b>Confirmed</b> — units counted in the system by variation. <b>🔒 held for games</b> — part of qty that is already set aside for a DollDrop or Goody Gallery stream; click it to see the games and how many units are still to be packed.'+(SNAP.showDmg?' <b>✖ damaged</b> — damaged units on the warehouse shelves, from the inventory count.':'')+(SNAP.confOk===false?' <span style="color:var(--warn)">The confirmed units could not be read this time.</span>':'')+(SNAP.costAt?' Avg cost as of '+esc(fmtWhen(SNAP.costAt))+'.':'');
   } else if(TAB==='conf'){
     const rows=[]; SNAP.items.forEach(it=>{ if(F.type&&norm(it.type)!==norm(F.type)) return; if(F.brand&&norm(it.brand)!==norm(F.brand)) return; if(F.series&&norm(it.series)!==norm(F.series)) return; (it.conf||[]).forEach(c=>{ if(q&&!(norm(it.n).includes(q)||norm(c.v).includes(q))) return; rows.push({n:it.n,v:c.v,q:c.q,img:c.img||it.img}); }); });
     const units=rows.reduce((a,r)=>a+r.q,0); $('#fgCount').textContent=rows.length+' variation'+(rows.length===1?'':'s')+' · '+fmtN(units)+' units';
@@ -1083,6 +1107,8 @@ function startUI(mode){ MODE=mode; $('#appMain').classList.remove('hide'); $('#f
   $('#fgRefresh').onclick=()=>refresh(true).then(buildFilters);
   $('#fgBack').onclick=()=>{ location.href=STATION_URL; };
   $('#fgCam').onclick=openCam; $('#camClose').onclick=closeCam;
+  document.addEventListener('click',e=>{ const c=e.target.closest&&e.target.closest('[data-held]'); if(c) showHeld(c.dataset.held); });
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ const o=document.querySelector('.fgres'); if(o) o.remove(); } else if(e.key==='Enter'&&e.target&&e.target.dataset&&e.target.dataset.held) showHeld(e.target.dataset.held); });
   document.addEventListener('click',async e=>{ const c=e.target.closest&&e.target.closest('[data-copy]'); if(!c) return; let ok=false; try{ await navigator.clipboard.writeText(c.dataset.copy); ok=true; }catch(x){} toast(ok?'Copied: '+c.dataset.copy:'Could not copy — select the name by hand',ok?'ok':'warn',1500); }); }
 async function startStaff(user){
   if(!CPAuth.can('fuggler','station')){ $('#appMain').classList.remove('hide'); CPAuth.denied('#screen-fug','Fuggler Inventory'); return; }
